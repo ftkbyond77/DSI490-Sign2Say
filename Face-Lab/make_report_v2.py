@@ -8,7 +8,7 @@ from pathlib import Path
 H = Path(__file__).resolve().parent; R = H / "results"
 J = lambda n: json.loads((R / n).read_text(encoding="utf-8"))
 rh, pr, ck, ds = J("rav_head_24actors.json"), J("rav_prior.json"), J("ravhead_check.json"), J("data_summary.json")
-fz, fc = J("fuse24.json"), J("fer_cross.json")
+fz, fc, b2 = J("fuse24.json"), J("fer_cross.json"), J("b2_24.json")["prior 0.5"]
 rc = J("real_check.json")["models"]["efficientnetb0-v1"]["stability"]["shipped"]
 card = json.loads((H.parent / "models/face-model/model_card.json").read_text(encoding="utf-8"))["cv"]
 EMO = ["neutral", "happy", "sad", "angry", "fear", "disgust", "surprise"]
@@ -20,6 +20,7 @@ ck5 = ck["ravhead neutral_prior 0.5"]
 
 # 4. RAVDESS, each model alone
 rav_rows = [("เพื่อน: EfficientNet-B0 v1 (ภาพ, บน main)", b0, ""),
+            ("baseline: HSEmotion B2 ที่โหลดมาตรงๆ (ไม่ได้เทรนเพิ่ม, prior 0.5)", b2, ""),
             ("เพื่อน: blendshape ตัวที่ใช้จริง <sup>a</sup>", {k: card[k] for k in card if k != "confusion"}, ""),
             ("เพื่อน: blendshape รันซ้ำด้วยวิธีเดียวกัน", bs, ""),
             ("<b>ของเรา: B2 + หัว RAVDESS (ภาพ, ใช้บนเว็บ)</b>", ours, "ship")]
@@ -29,7 +30,7 @@ best = {k: max(r[1][k] for r in rav_rows) for k, _ in cols}
 t1 = "<tr><th>โมเดล</th>" + "".join(f"<th>{n}</th>" for _, n in cols) + "</tr>"
 for name, m, tag in rav_rows:
     t1 += f"<tr class='{tag}'><td>{name}</td>" + "".join(f"<td class='{'best' if abs(m[k] - best[k]) < 1e-9 else ''}'>{f(m[k])}</td>" for k, _ in cols) + "</tr>"
-rec_rows = [("เพื่อน: B0 v1", b0["per_class_recall"]), ("เพื่อน: blendshape", bs["per_class_recall"]), ("<b>ของเรา</b>", ours["per_class_recall"])]
+rec_rows = [("เพื่อน: B0 v1", b0["per_class_recall"]), ("baseline: B2 โหลดมาตรงๆ", b2["per_class_recall"]), ("เพื่อน: blendshape", bs["per_class_recall"]), ("<b>ของเรา</b>", ours["per_class_recall"])]
 t2 = "<tr><th>recall</th>" + "".join(f"<th>{t}</th>" for t in TH) + "</tr>"
 for name, r in rec_rows:
     t2 += f"<tr><td>{name}</td>" + "".join(f"<td class='{'best' if abs(r[e] - max(x[1][e] for x in rec_rows)) < 1e-9 else ''}'>{r[e]:.2f}</td>" for e in EMO) + "</tr>"
@@ -83,7 +84,7 @@ img {{ width: 100%; page-break-inside: avoid; }} code {{ font-size: 8.5pt; backg
 เป็น HSEmotion B2 + ตัวตัดสินที่เทรนบน RAVDESS (+ ตัวจับขมวดคิ้ว) ส่วนโมเดล blendshape ของเพื่อนและกฎการรวมใช้เหมือนเดิม
 วัดด้วยวิธีเดียวกันทุกตัว (RAVDESS 24 นักแสดง, คะแนนจากคนที่ไม่เคยเห็น):
 <ul>
-<li>ป้ายบนจอ (ภาพอย่างเดียว): {f(b0['clips_macro_f1'])} → <b>{f(ours['clips_macro_f1'])}</b> · เทียบ blendshape ของเพื่อนที่เทรนบน RAVDESS เหมือนกัน {f(bs['clips_macro_f1'])}</li>
+<li>ป้ายบนจอ (ภาพอย่างเดียว): {f(b0['clips_macro_f1'])} → <b>{f(ours['clips_macro_f1'])}</b> · เทียบ blendshape ของเพื่อนที่เทรนบน RAVDESS เหมือนกัน {f(bs['clips_macro_f1'])} · B2 โหลดมาตรงๆ ไม่เทรนเพิ่ม {f(b2['clips_macro_f1'])}</li>
 <li>ทั้งระบบ (ภาพ + blendshape): {f(S_main['clips_macro_f1'])} → <b>{f(S_ours['clips_macro_f1'])}</b> · อารมณ์ของเสียง {f(V_main['clips_macro_f1'])} → <b>{f(V_ours['clips_macro_f1'])}</b></li>
 <li>คลิปทีม: ขึ้นอารมณ์ผิดบนหน้าปกติ {pc(rc['shown_wrong_expression'])} → <b>{pc(ck5['wrong'])}</b> แต่ยิ้มบางๆ จับได้น้อยลง ({rc['smiles_shown_happy']} → {ck5['smiles']})</li>
 <li>บน FER2013 ของเพื่อนชนะ ({f(b0f['macro_f1'])} เทียบกับ {f(of['macro_f1'])}) แต่งานจริงเป็นวิดีโอคนทำภาษามือ ซึ่งใกล้ RAVDESS มากกว่า</li>
@@ -154,7 +155,8 @@ img {{ width: 100%; page-break-inside: avoid; }} code {{ font-size: 8.5pt; backg
 <h3>recall แยกอารมณ์ (ระดับคลิป)</h3>
 <table>{t2}</table>
 <div class="note">B0 v1 ตอบหน้าปกติเกือบทุกครั้ง ({b0['per_class_recall']['neutral']:.2f}) จึงจับเศร้า {b0['per_class_recall']['sad']:.2f} โกรธ {b0['per_class_recall']['angry']:.2f} ได้น้อย ·
-ของเราดีกว่า blendshape ทุกอารมณ์ ยกเว้นประหลาดใจ ({ours['per_class_recall']['surprise']:.2f} เทียบกับ {bs['per_class_recall']['surprise']:.2f})</div>
+ของเราดีกว่า blendshape ทุกอารมณ์ ยกเว้นประหลาดใจ ({ours['per_class_recall']['surprise']:.2f} เทียบกับ {bs['per_class_recall']['surprise']:.2f})<br>
+<b>baseline</b>: B2 ที่โหลดมาใช้ตรงๆ (หัว AffectNet ของมันเอง, <code>b2_24.py</code>) ได้ {f(b2['clips_macro_f1'])} ดีกว่า B0 v1 อยู่แล้ว · ตัวตัดสินที่เราเทรนบน RAVDESS เพิ่มอีก +{ours['clips_macro_f1'] - b2['clips_macro_f1']:.2f} เด่นที่โกรธ ({b2['per_class_recall']['angry']:.2f} → {ours['per_class_recall']['angry']:.2f}) และหน้าปกติ ({b2['per_class_recall']['neutral']:.2f} → {ours['per_class_recall']['neutral']:.2f})</div>
 
 <h2 class="pb">5. ทั้งระบบแบบที่แอปรวมจริง</h2>
 <table>{t4}</table>
@@ -191,7 +193,7 @@ B0 v1 ดึงคะแนนของ blendshape ลง ({f(bs['clips_macro_f1
 <li><b>ประหลาดใจ / เลิกคิ้ว</b> ยังอ่อน (recall ~0.5); การเลิกคิ้วเป็นไวยากรณ์คำถาม yes/no ด้วย</li>
 <li>RAVDESS เป็นนักแสดงพูดภาษาอังกฤษ หน้าตรง แสงดี; คะแนนจริงบนคนทำภาษามือจะต่ำกว่า และยังไม่มีชุดภาษามือไทยที่ติดป้ายอารมณ์</li>
 <li>ชุดคลิปภาษามือที่เพื่อนใช้ทดสอบ blendshape ไม่มีในเครื่องนี้ จึงเทียบบนชุดนั้นไม่ได้</li>
-<li><b>สัญญาอนุญาต</b>: RAVDESS (CC BY-NC-SA 4.0) และน้ำหนัก HSEmotion ที่เทรนจาก AffectNet ใช้ได้เพื่อการวิจัย/การศึกษาเท่านั้น ห้ามใช้เชิงพาณิชย์</li>
+<li><b>สัญญาอนุญาต</b>: RAVDESS (CC BY-NC-SA 4.0) และน้ำหนัก HSEmotion (Savchenko, github.com/av-savchenko/face-emotion-recognition; โค้ด Apache-2.0) ที่เทรนจาก AffectNet ใช้ได้เพื่อการวิจัย/การศึกษาเท่านั้น ห้ามใช้เชิงพาณิชย์</li>
 </ul>
 
 <h2>10. ไฟล์และการทำซ้ำ</h2>
@@ -200,6 +202,7 @@ B0 v1 ดึงคะแนนของ blendshape ลง ({f(bs['clips_macro_f1
 <tr><td><code>Face-Lab/ravdess24.py</code> · <code>sign_neutral.py</code></td><td>ดึง RAVDESS 24 คน · ภาพหน้าปกติจากคลิปท่าพจนานุกรม</td></tr>
 <tr><td><code>Face-Lab/rav_head.py</code> · <code>rav_prior.py</code></td><td>เทรน/วัดตัวตัดสินของเรา และ blendshape ของเพื่อน · prior</td></tr>
 <tr><td><code>Face-Lab/check_ravhead.py</code> · <code>real_check.py</code></td><td>ตรวจ bundle + คลิปทีมแบบเว็บ</td></tr>
+<tr><td><code>Face-Lab/b2_24.py</code></td><td>baseline: B2 ที่โหลดมาตรงๆ บน RAVDESS</td></tr>
 <tr><td><code>Face-Lab/b0v1_24.py</code> · <code>fuse24.py</code> · <code>voice_weight.py</code></td><td>B0 v1 บน RAVDESS · ทั้งระบบแบบแอป · น้ำหนักภาพในเสียง</td></tr>
 <tr><td><code>Face-Lab/fer_cross.py</code> · <code>fer_head.py</code></td><td>บน FER2013 test · ลองเรียน FER2013 เพิ่ม</td></tr>
 <tr><td><code>Face-Lab/make_data_figures.py</code> · <code>make_report_v2.py</code></td><td>ภาพข้อมูลและรายงานนี้ (อ่านตัวเลขจาก <code>results/*.json</code>)</td></tr>

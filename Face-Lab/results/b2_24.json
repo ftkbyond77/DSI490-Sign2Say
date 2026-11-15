@@ -1,0 +1,40 @@
+{
+ "note": "Baseline: HSEmotion enet_b2_8 AS DOWNLOADED (its own AffectNet head, contempt dropped, nothing trained by us) on ALL 24 RAVDESS actors,\nsame samples / metrics as b0v1_24.py and rav_head.py (a sample = mean of its crops' probabilities). B2 logits from cache/ravdess24_feats.\nWithout a prior and with the head's deployed neutral prior 0.5 (logit bonus).\n  python b2_24.py → results/b2_24.json",
+ "n_clips": 1440,
+ "prior 0.0": {
+  "clips_acc": 0.521,
+  "clips_macro_f1": 0.506,
+  "windows_acc": 0.501,
+  "windows_macro_f1": 0.489,
+  "strong_intensity_acc": 0.557,
+  "neutral_vs_emotion_acc": 0.801,
+  "valence_sign_agreement": 0.694,
+  "per_class_recall": {
+   "neutral": 0.354,
+   "happy": 0.755,
+   "sad": 0.526,
+   "angry": 0.161,
+   "fear": 0.469,
+   "disgust": 0.906,
+   "surprise": 0.557
+  }
+ },
+ "prior 0.5": {
+  "clips_acc": 0.535,
+  "clips_macro_f1": 0.519,
+  "windows_acc": 0.514,
+  "windows_macro_f1": 0.5,
+  "strong_intensity_acc": 0.557,
+  "neutral_vs_emotion_acc": 0.762,
+  "valence_sign_agreement": 0.677,
+  "per_class_recall": {
+   "neutral": 0.5,
+   "happy": 0.75,
+   "sad": 0.484,
+   "angry": 0.151,
+   "fear": 0.469,
+   "disgust": 0.901,
+   "surprise": 0.505
+  }
+ }
+}
