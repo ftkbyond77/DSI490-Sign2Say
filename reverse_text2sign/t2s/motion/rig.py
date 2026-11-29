@@ -42,6 +42,7 @@ REQUIRED = ({"hips", "spine", "head"} | {f"{s}{b}" for s in SIDES for b in ("Upp
 class Rig:
     def __init__(self, vrm_path=None):
         vrm_path = Path(vrm_path or (paths.AVATAR if paths.AVATAR.exists() else paths.AVATAR_SRC))
+        self.path = vrm_path                          # the file (collision proxies are read from its mesh: body.py)
         b = vrm_path.read_bytes()
         cl = struct.unpack("<I", b[12:16])[0]
         j = json.loads(b[20:20 + cl])
@@ -114,7 +115,16 @@ class Rig:
         T = local_q.shape[0]
         wr, wp = {}, {}
         ident = R.identity(T)
+        need = None
+        if names:                                     # only the requested bones and their ancestors (same result, less work)
+            need = set()
+            for n in names:
+                while n is not None and n not in need:
+                    need.add(n)
+                    n = self.parent.get(n)
         for b in self.order:
+            if need is not None and b not in need:
+                continue
             p = self.parent.get(b)
             lq = R.from_quat(safe_quat(local_q[:, BONE_INDEX[b]])) if b in BONE_INDEX else ident
             if p is None:

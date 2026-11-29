@@ -169,6 +169,11 @@ def _build(f):
     if _REF is None:
         _REF = Rig()
     fit = Fit(Rig(f), _REF)                          # raises on bodies the signing rig cannot drive
+    try:                                             # collision proxies of this body (v3), built here in the background scan
+        from .motion.body import body_for            # so the first sentence on a new character does not pay ≈ 0.5 s
+        body_for(fit.body)
+    except Exception as e:  # noqa: BLE001 — the request path retries and reports it in the IR
+        print(f"[avatars] collision proxies {f.name}: {type(e).__name__}: {e}", flush=True)
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     thumbs = [p.name for p in (CACHE_DIR / f"{h}.jpg", CACHE_DIR / f"{h}.png") if p.exists()]
     thumb = thumbs[0] if thumbs else _thumbnail(j, binc, CACHE_DIR / h)

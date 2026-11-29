@@ -20,6 +20,7 @@ import numpy as np
 from scipy.spatial.transform import Rotation as R
 
 from .. import paths
+from .hands import natural_clip
 from .retarget import MORPHS
 from .rig import BONE_INDEX, BONES, get_rig, identity_pose
 
@@ -208,6 +209,8 @@ def compose(units, lib, speed=1.0, clause_ends=(), overlays=None, rig=None):
         pieces = []                                                    # (q, m, wrist at start, wrist at end) of this unit
         if u.kind in ("sign", "phrase") and u.concept in lib:
             q, m, info = lib.get(u.concept)
+            # hands.py: untracked hand relaxed, resting non-dominant arm at rest, knuckles in anatomical range (cached per clip)
+            q = natural_clip(lib, u.concept, q)
             a, b = info.get("stroke") or stroke(q, info["core"], rig)
             sq, sm = cap_holds(q[a:b], m[a:b], int(round(t.get("hold_cap_s", 0.24) * FPS)),
                                head=ui > 0, tail=ui < len(units) - 1)
@@ -218,6 +221,7 @@ def compose(units, lib, speed=1.0, clause_ends=(), overlays=None, rig=None):
                 if L not in lib:
                     continue
                 q, m, info = lib.get(L)
+                q = natural_clip(lib, L, q, letter=True)
                 a, b = info.get("hold") or letter_hold(q, info["core"], rig)
                 pieces.append((q[a:b], m[a:b], None, None))
         else:                                                          # text card: neutral hold

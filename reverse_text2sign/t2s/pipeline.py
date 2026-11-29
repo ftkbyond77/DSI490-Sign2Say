@@ -158,8 +158,9 @@ class Engine:
                 translation=round(min((u.confidence.get("translation", 1.0) for u in ir.units), default=0.0), 3))
 
     # ------------------------------------------------------------------ motion
-    def render(self, ir, speed=1.0, nmm=True, fit=None):
-        """fit: a t2s.motion.fit.Fit for another character's body (None = the library avatar)."""
+    def render(self, ir, speed=1.0, nmm=True, fit=None, collide=True):
+        """fit: a t2s.motion.fit.Fit for another character's body (None = the library avatar).
+        collide: repair hand / arm penetrations on that character's own mesh (t2s/motion/collide.py, v3)."""
         t0 = time.time()
         units = ir.units
         clause_ends = [c["units"][-1] for c in ir.clauses if c["units"]]
@@ -172,17 +173,35 @@ class Engine:
                 s["label"] = units[s["unit"]].gloss
         if fit is not None:
             q = fit(q)
+        if collide:
+            q = self._collide(q, fit, ir)
         payload = encode(q, m, fps=FPS, segments=segs)
         ir.confidence["t_motion_ms"] = round((time.time() - t0) * 1000, 1)
         ir.confidence["duration_s"] = round(len(q) / FPS, 2)
         return payload
 
-    def run(self, text, lang="auto", speed=1.0, source="text", nmm=True, phrasebook=True, fit=None, grammar="tsl51", asr=None):
+    @staticmethod
+    def _collide(q, fit, ir):
+        """never fails a request: a body whose mesh cannot be read keeps the uncorrected motion (reported in the IR)."""
+        from .motion.body import body_for, get_body
+        from .motion.collide import resolve
+        t0 = time.time()
+        try:
+            body = get_body() if fit is None else body_for(fit.body)
+            q, rep = resolve(q, body, report=True)
+            ir.confidence["collision_fixed_frames"] = rep["frames_changed"]
+        except Exception as e:                                # noqa: BLE001
+            ir.warnings.append(f"collision repair skipped ({type(e).__name__})")
+        ir.confidence["t_collide_ms"] = round((time.time() - t0) * 1000, 1)
+        return q
+
+    def run(self, text, lang="auto", speed=1.0, source="text", nmm=True, phrasebook=True, fit=None, grammar="tsl51", asr=None,
+            collide=True):
         ir = self.translate(text, lang=lang, source=source, phrasebook=phrasebook, grammar=grammar, asr=asr)
-        motion = self.render(ir, speed=speed, nmm=nmm, fit=fit)
+        motion = self.render(ir, speed=speed, nmm=nmm, fit=fit, collide=collide)
         return ir, motion
 
-    def render_ir_dict(self, d, speed=1.0, nmm=True, fit=None):
+    def render_ir_dict(self, d, speed=1.0, nmm=True, fit=None, collide=True):
         """re-render an edited IR (expert edits the gloss list in the UI)."""
         ir = IR(input=d.get("input", {}), thai=d.get("thai", ""), tokens=d.get("tokens", []), clauses=d.get("clauses", []),
                 units=[unit_from_dict(u) for u in d.get("units", [])], warnings=d.get("warnings", []), confidence={},
@@ -198,4 +217,4 @@ class Engine:
         if not ir.clauses:
             ir.clauses = [dict(text=ir.thai, type="statement", negated=False, moves=["edited by user"], units=list(range(len(ir.units))))]
         self._enrich(ir)
-        return ir, self.render(ir, speed=speed, nmm=nmm, fit=fit)
+        return ir, self.render(ir, speed=speed, nmm=nmm, fit=fit, collide=collide)
