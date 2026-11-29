@@ -74,6 +74,8 @@ class Speech:
         self.gap_s = cfg.get("gap_seconds", 0.8)
         self.min_gen_s = cfg.get("min_gen_seconds", 0.9)
         self.nfe, self.cfg_strength, self.sway = cfg.get("default_nfe", 32), cfg.get("default_cfg", 2.0), cfg.get("default_sway", 0.0)
+        self.epss = cfg.get("epss", True)                            # Empirically Pruned Step Sampling grid (f5_tts default) for nfe in 5,6,7,10,12,16
+        self.cfg_until = cfg.get("cfg_until", 1.0)                   # classifier-free guidance only while t < cfg_until (1.0 = every step, the F5 default)
         self.lead_s = cfg.get("lead_seconds", 0.0)                   # extra duration allowance in front of the generated text
         self.ref_tail_s = cfg.get("ref_tail_s", 0.3)                # silence after the reference (F5 itself leaves 50 ms; a reference cut mid-sound loses the first word)
         self.joint_vocoder = cfg.get("joint_vocoder", False)         # decode ref+generated mel together, then cut (avoids the vocoder edge at the cut)
@@ -141,7 +143,38 @@ class Speech:
             self._emb.data[self._saved[0]] = self._saved[1]; self._saved = None
 
     # ------------------------------------------------------------------ generation
-    def _gen(self, v, text, tag, alpha, speed, gs, nfe, cfg, sway, seed, lead):
+    def _sample(self, cond, text, dur, nfe, cfg, sway, epss, cfg_until):
+        """Flow-matching sampling. cfg_until >= 1 → f5_tts CFM.sample itself (the reference path). Otherwise the same Euler steps on the same
+        time grid, but the unconditional half of classifier-free guidance is skipped for t >= cfg_until (guidance interval: the late, fine-detail
+        steps run at batch 1 instead of 2)."""
+        m = self.model
+        if cfg_until >= 1.0 or cfg < 1e-5:
+            return m.sample(cond=cond, text=text, duration=dur, steps=nfe, cfg_strength=cfg, sway_sampling_coef=sway, use_epss=epss)[0]
+        from f5_tts.model.utils import get_epss_timesteps, list_str_to_idx
+        dt = next(m.parameters()).dtype
+        c = m.mel_spec(cond).permute(0, 2, 1).to(dt)
+        n_ref = c.shape[1]
+        tx = list_str_to_idx(text, m.vocab_char_map).to(c.device)
+        dur = max(int(dur), int((tx != -1).sum()) + 1, n_ref + 1)
+        step_cond = torch.nn.functional.pad(c, (0, 0, 0, dur - n_ref))
+        x = torch.randn(1, dur, m.num_channels, device=c.device, dtype=dt)
+        t = get_epss_timesteps(nfe, c.device, dt) if epss else torch.linspace(0, 1, nfe + 1, device=c.device, dtype=dt)
+        if sway is not None:
+            t = t + sway * (torch.cos(torch.pi / 2 * t) - 1 + t)
+        tr = m.transformer
+        for k in range(len(t) - 1):
+            tk = t[k]
+            if float(tk) < cfg_until:
+                pc, pu = torch.chunk(tr(x=x, cond=step_cond, text=tx, time=tk, mask=None, cfg_infer=True, cache=True), 2, dim=0)
+                v = pc + (pc - pu) * cfg
+            else:
+                v = tr(x=x, cond=step_cond, text=tx, time=tk, mask=None, drop_audio_cond=False, drop_text=False, cache=True)
+            x = x + (t[k + 1] - tk) * v
+        tr.clear_cache()
+        cm = torch.zeros(1, dur, 1, dtype=torch.bool, device=c.device); cm[:, :n_ref] = True
+        return torch.where(cm, step_cond, x)
+
+    def _gen(self, v, text, tag, alpha, speed, gs, nfe, cfg, sway, seed, lead, epss=True, cfg_until=1.0):
         from f5_tts.model.utils import convert_char_to_pinyin
         t0 = time.perf_counter()
         n_gap = text.count(GAP)
@@ -156,7 +189,7 @@ class Speech:
             self._set_intensity(tag, alpha)
         try:
             with torch.inference_mode():
-                mel, _ = self.model.sample(cond=v["audio"], text=full, duration=dur, steps=nfe, cfg_strength=cfg, sway_sampling_coef=sway)
+                mel = self._sample(v["audio"], full, dur, nfe, cfg, sway, epss, cfg_until)
         finally:
             if tag:
                 self._restore()
@@ -175,12 +208,15 @@ class Speech:
             self.timing[k] = self.timing.get(k, 0.0) + x
         return wav
 
-    def say(self, text, voice=None, emotion=None, intensity=0.5, speed=1.0, gap_s=None, nfe=None, cfg=None, sway=None, seed=None, lead=None, prosody=None):
+    def say(self, text, voice=None, emotion=None, intensity=0.5, speed=1.0, gap_s=None, nfe=None, cfg=None, sway=None, seed=None, lead=None, prosody=None,
+            epss=None, cfg_until=None):
         pieces = [(text, emotion, intensity)] if isinstance(text, str) else [(p[0], p[1] if len(p) > 1 else emotion, p[2] if len(p) > 2 else intensity) for p in text]
         v = self._voice(voice)
         nfe, cfg = nfe or self.nfe, self.cfg_strength if cfg is None else cfg
         sway = self.sway if sway is None else sway
         lead = self.lead_s if lead is None else lead
+        epss = self.epss if epss is None else epss
+        cfg_until = self.cfg_until if cfg_until is None else cfg_until
         gs = self.gap_s if gap_s is None else gap_s
         self.timing = {}
         out, sr = [], 24000
@@ -195,7 +231,7 @@ class Speech:
             if use_dsp:
                 rm = 1.0                                                  # the PSOLA layer applies the tempo itself
             for seg in self._segments(t, v["rate"], speed * rm, gs):
-                w = self._gen(v, seg, tag, alpha, speed * rm, gs, nfe, cfg, sway, seed, lead)
+                w = self._gen(v, seg, tag, alpha, speed * rm, gs, nfe, cfg, sway, seed, lead, epss, cfg_until)
                 if use_dsp:
                     w = emotionize(w, ename, min(alpha, 1.0) * self.dsp_strength, sr)
                 out.append(w); out.append(np.zeros(int(0.12 * sr), np.float32))

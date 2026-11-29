@@ -8,7 +8,7 @@ import { openWidestCamera } from "@/lib/camera";
 import { ExpressionModel, type FaceCrop } from "@/lib/expression";
 import { drawV2 as draw, EmotionMeter, FRAMING_P99, handScale, handsRaised, handsUp, handsUpReal, Normalizer, parts, type Delegate, type Emotion, type LmFrame, type Tone } from "@/lib/holistic";
 import { createDetector, getDetector, preloadDetector, replaceDetector, type Detector } from "@/lib/detector";   // MediaPipe in a Web Worker (main-thread fallback inside)
-import { info, openLive, speak, translateFramesStream, translateVideoOnServerStream, vocabList, type LiveSocket, type LiveWords, type Options, type Progress, type TranslateResult } from "@/lib/api";
+import { info, openLive, speak, translateFramesStream, warmVoice, translateVideoOnServerStream, vocabList, type LiveSocket, type LiveWords, type Options, type Progress, type TranslateResult } from "@/lib/api";
 import { b64ToBytes, playWav, unlockAudio } from "@/lib/audio";
 import { sayable, shownText } from "@/lib/shown";
 import { signWords } from "@/lib/mysigns";
@@ -294,6 +294,7 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
     specRef.current = { lastUp, baseline, ctrl, p, n: frames.length, tLast: frames.length ? frames[frames.length - 1].t : 0 };
     liveWsRef.current?.pause();                 // the live stream would only compete with this request for the CPU (hands are down: it has nothing new to read)
     lat("specStart");
+    if (optsRef.current.speak !== "off") warmVoice();     // the voice is ~0.6 s away: wake the GPU now (timing only, the audio is unchanged)
     p.then((r) => {
       lat("specDone");
       const o = optsRef.current;

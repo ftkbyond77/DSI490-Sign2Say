@@ -10,7 +10,7 @@ export const MESH68 = [127, 234, 93, 132, 58, 172, 136, 150, 152, 379, 365, 397,
   61, 39, 37, 0, 267, 269, 291, 405, 314, 17, 84, 181,
   78, 82, 13, 312, 308, 317, 14, 87];
 
-export type LmFrame = { t: number; pose: number[][]; lh: number[][]; rh: number[][]; face: number[][]; bs: number[] };
+export type LmFrame = { t: number; pose: number[][]; lh: number[][]; rh: number[][]; face: number[][]; bs: number[]; fl?: number[] };   // fl: [left, right] = 1 when that hand came from the worker's full-frame fill (phase 4)
 
 const r4 = (v: number) => Math.round(v * 1e4) / 1e4;
 

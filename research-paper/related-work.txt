@@ -342,6 +342,7 @@ Sections added
   O. Joint segmentation + recognition, sign spotting with dictionary examples                ← R7
   P. Open-set recognition, selective prediction with guarantees                              ← R8
   Q. Hand pose under occlusion / interaction (extractor)                                     ← R10
+  W. Phase 4 end-to-end latency: TTS EPSS + Sway, guidance interval, exact encoder graph rewrite   ← phase 4 (2026-11-29, end of file)
 
 
 K. SIGNER-INVARIANT REPRESENTATION, CROSS-SIGNER CONTRASTIVE LEARNING
@@ -835,3 +836,99 @@ U-a re-reader / primary reader v12 · NEGATIVE: two re-fine-tunes of enc-v7 on o
 V-a signer-depth-first policy · IMPLEMENTED for the data (coverage matrix: <= 1 signer 96 -> 55 words) but adding the new signers to the bank did NOT
     help the chain (B1: pooled WER +0.005, new-signer top-1 -0.029): one prolific studio signer (1,700 clips, ~50 % different dictionary forms)
     acts as an attractor. More signers must mean more PEOPLE (and community forms), not more clips of one dictionary signer.
+
+
+==========================================================================================================================================================
+W. Phase 4 — end-to-end latency (prompt/phase4/latency_opt1.md, 2026-11-29; result_reporting/lantency_phase4_opt1.md)
+==========================================================================================================================================================
+  (Verified = [verify]: details written from memory / the prompt on 2026-11-29, not re-checked online — check before submission.)
+
+[W1] Q. Zheng, Y. Chen, Z. Niu, Z. Ma, X. Wang, K. Yu, X. Chen · Accelerating Flow-Matching-Based Text-to-Speech via Empirically Pruned Step
+     Sampling (Fast F5-TTS, EPSS) · Interspeech 2025 · arXiv:2505.19931
+     Where in OUR project : models/Speech-model-v4-TTS/tts.py (sampler), config.json default_nfe 7; scripts/latency_opt/tts_bench.py
+     Topic               : non-uniform, empirically pruned time grids for the F5-TTS ODE: 7 steps ~ the 32-step quality, ~4x faster
+     How we use it       : the installed f5_tts 1.1.22 already ships the EPSS grids (5/6/7/10/12/16) and production ALREADY ran EPSS-16; we swept
+                           16/12/10/7/6/5 on the ThonburianTTS-v4 checkpoint (RTX 2050, same refs/seeds): EPSS-7 1.68 -> 0.69 s per sentence.
+                           Alone, EPSS-7 raised Whisper-CER slightly (+0.015, CI crosses 0); with Sway (W2) it did not (see W2).
+     Status              : USED (shipped default)
+     Verified            : [verify]
+
+[W2] Y. Chen, Z. Niu, Z. Ma, K. Deng, C. Wang, J. Zhao, K. Yu, X. Chen · F5-TTS: A Fairytaler that Fakes Fluent and Faithful Speech with Flow Matching
+     · ACL 2025 · arXiv:2410.06885  (Sway Sampling)
+     Where in OUR project : config.json default_sway -1 (was 0)
+     Topic               : DiT flow-matching TTS; Sway Sampling bends the time grid toward t = 0 at inference (no retraining)
+     How we use it       : EPSS-7 + Sway -1 = new default: CER 0.011 / 0.028 vs EPSS-16 0.024 / 0.030 (2 seed rounds x 40 clips), happy / sad
+                           stress 96 clips: CER delta ~0; 2.2-2.4x faster. FINDING: EPSS and Sway compose — at 7 steps Sway removed the small CER
+                           cost of EPSS alone on this Thai checkpoint (the EPSS paper reports compatibility on English/Chinese F5).
+     Status              : USED
+     Verified            : [verify]
+
+[W3] T. Kynkäänniemi, M. Aittala, T. Karras, S. Laine, T. Aila, J. Lehtinen · Applying Guidance in a Limited Interval Improves Sample and
+     Distribution Quality in Diffusion Models · NeurIPS 2024 · arXiv:2404.07724
+     Where in OUR project : tts.py Speech._sample(cfg_until=…), SPEECH_CFG_UNTIL (off by default)
+     Topic               : classifier-free guidance only in part of the noise range
+     How we use it       : ADAPTED to flow-matching TTS as a SPEED device: skip the unconditional CFG half for t >= 0.5 (the late, fine-detail
+                           steps run at batch 1): EPSS-7+Sway 0.72 -> 0.60 s, CER unchanged on 40 neutral clips. NOT shipped: the emotion tag is a
+                           text-side condition that guidance amplifies; emotion strength under the cut was not verified.
+     Status              : COMPARED (opt-in)
+     Verified            : [verify]
+
+[W4] Z. Ye et al. · FlashSpeech: Efficient Zero-Shot Speech Synthesis · ACM MM 2024 · arXiv:2404.14700
+[W5] S. Luo et al. · Latent Consistency Models · arXiv:2310.04378 (2023) ;  Y. Song, P. Dhariwal, M. Chen, I. Sutskever · Consistency Models · ICML 2023
+[W6] Y. A. Li et al. · DMOSpeech: Direct Metric Optimization via Distilled Diffusion Model in Zero-Shot Speech Synthesis · arXiv:2410.11097 (ICML 2025)
+     Where in OUR project : report section "TTS level D (model research)"
+     Topic               : 1-4 step speech generation by consistency training / distillation of a diffusion or flow teacher (DMOSpeech distils F5-TTS)
+     How we use it       : classified "requires retraining": a 2-4 step student of ThonburianTTS-v4 would cut the remaining ~0.6 s to ~0.15-0.3 s, but
+                           needs a training run (Modal budget $2-3 is too small for a safe distillation + Thai listening re-validation). Future work.
+     Status              : CONTEXT
+     Verified            : [verify]
+
+[W7] S. Mehta, R. Tu, J. Beskow, É. Székely, G. E. Henter · Matcha-TTS: A Fast TTS Architecture with Conditional Flow Matching · ICASSP 2024 · arXiv:2309.03199
+     Where in OUR project : report "TTS level D"
+     Topic               : an acoustic model designed for few-step OT-CFM decoding
+     How we use it       : classified "different architecture": would need new Thai data training, voice cloning and emotion re-validation. Not pursued.
+     Status              : CONTEXT
+     Verified            : [verify]
+
+[W8] H. Siuzdak · Vocos: Closing the gap between time-domain and Fourier-based neural vocoders for high-quality audio synthesis · ICLR 2024 · arXiv:2306.00814
+     Where in OUR project : tts.py (vocoder)
+     How we use it       : measured separately as the prompt asked: 6-11 ms per sentence on the RTX 2050 (< 1.5 % of TTS time) -> no Vocos work needed.
+     Status              : USED (unchanged)
+     Verified            : [verify]
+
+[W9] S. Yan, Y. Xiong, D. Lin · Spatial Temporal Graph Convolutional Networks for Skeleton-Based Action Recognition (ST-GCN) · AAAI 2018 · arXiv:1801.07455
+     Where in OUR project : modules/runtime.gcn_matmul (sign encoder, the Uni-Sign pose GCN blocks)
+     Topic               : graph convolution over skeleton joints: sum_k X_k A_k
+     How we use it       : the 24 GCN aggregations are exported as Einsum "nkctv,kvw->nctw". ONNX Runtime's Linux CPU Einsum kernel made them 57 % of the
+                           encoder pass in the container (292 of 512 ms at T = 140; 66 ms on the Windows build) = the unexplained "docker encoder 2x
+                           slower than the host" of phase 3. We rewrite each node in memory to Transpose · Reshape · MatMul with A reshaped to
+                           ((k v), w): mathematically the same sum, measured BIT-IDENTICAL (max |diff| 0.0, T 30-400, batch 1/4) and 0 decision
+                           differences on 72 + 71 utterances; encoder 699 -> 259 ms (container, 8 threads), sign server p50 1087 -> 504 ms.
+                           FINDING (systems): an exporter's op choice can dominate CPU latency on one platform only; an exact graph rewrite fixes it
+                           without touching weights, numerics or decisions.
+     Status              : ADAPTED (runtime rewrite)
+     Verified            : [verify]
+
+[W10] ONNX Runtime developers · ONNX Runtime: graph optimizations, threading, quantization (onnxruntime.ai docs, v1.23)
+     Where in OUR project : modules/runtime.py (session options), parity.json (int8 rejected in v10: top-1 0.957)
+     How we use it       : profiled per operator (enable_profiling) in the container; thread counts 4/6/8/12 give identical outputs, 12 not faster than 8
+                           end-to-end -> kept 8 (leaves cores for the browser's MediaPipe). Dynamic INT8 of the encoder stays rejected (decision drift);
+                           the BiGRU tagger + gate are only 8 + 8 ms, so quantising them has nothing to win.
+     Status              : USED
+     Verified            : [verify]
+
+[W11] T. Dao et al. · FlashAttention (NeurIPS 2022) / PyTorch scaled_dot_product_attention ; J. Ansel et al. · PyTorch 2 (torch.compile) · ASPLOS 2024
+     Where in OUR project : report "TTS level B"
+     How we use it       : F5 already runs fp16 + SDPA on CUDA. torch.compile needs Triton (absent on the Windows host; present in the Linux image)
+                           and F5's per-sentence sequence length changes every call (recompiles); the per-step cost (~97 ms at batch 2, ~520 tokens,
+                           337M params) is compute-bound on the RTX 2050, so CUDA-graph / launch-overhead savings are a few %. Not shipped.
+     Status              : CONTEXT
+     Verified            : [verify]
+
+ OUR IDEA W-a · Hidden-wait scheduling with exact results: in live mode the request can only leave 0.8 s after the hands go down (it needs those
+     frames), and the text may only appear at the 1.5 s end-of-sentence rule. Phase 4 makes the sign work fit INSIDE that 0.7 s window
+     (server p50 0.63 s) instead of after it, so the text is now bound by the UX rule, not by compute; the voice follows ~0.7 s later.
+ OUR IDEA W-b · GPU clock pre-warm: a throwaway zero-input DiT pass (/tts/v1/warm) sent with the early sign request raises a laptop GPU's clocks
+     ~0.6 s before the sentence exists; it draws no random numbers and never blocks a real synthesis.
+ OUR IDEA W-c · Device-tier voice policy (auto-detect, every device): NVIDIA GPU -> ThonburianTTS-v4 EPSS-7+Sway (~0.65 s); no GPU / Mac -> MMS-TTS VITS
+     on the CPU (~0.5 s; v4 on CPU is 14 s even at 7 steps). The sign side is CPU-only ONNX on every device.

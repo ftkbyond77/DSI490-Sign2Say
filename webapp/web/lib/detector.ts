@@ -23,11 +23,12 @@ const remembered = (): string | null => {
   } catch { return null; }
 };
 const remember = (d: string | null) => { try { if (d) { localStorage.setItem(SETUP_KEY, d); localStorage.setItem(SETUP_AT_KEY, String(Date.now())); } else { localStorage.removeItem(SETUP_KEY); localStorage.removeItem(SETUP_AT_KEY); } } catch { /* storage blocked */ } };
-const WORKER_URL = "/workers/holistic.worker.js?v=2";
+const WORKER_URL = "/workers/holistic.worker.js?v=5";        // v5: full-frame hand fill (bumped so browsers drop the cached v2 worker)
 // Hand recovery (public/workers/holistic.worker.js, port of modules/hand_recovery.py): OFF by default in the browser — measured in real Chrome on the iPhone clips it
 // recovered ≤ 1 point of missing hands but made p95 frame time 64 → 216 ms (a Hand Landmarker run on the CPU inside the worker). Turn on with
 // localStorage "thaislm.hand.recover" = "1"; One-Euro smoothing of the hands with "thaislm.hand.smooth" = "1".
-const handFlags = () => { try { return { recover: localStorage.getItem("thaislm.hand.recover") === "1", smooth: localStorage.getItem("thaislm.hand.smooth") === "1" }; } catch { return { recover: false, smooth: false }; } };
+// Phase 4 full-frame hand fill (worker fillHands): ON by default — localStorage "thaislm.hand.fill" = "0" turns it off.
+const handFlags = () => { try { return { recover: localStorage.getItem("thaislm.hand.recover") === "1", smooth: localStorage.getItem("thaislm.hand.smooth") === "1", fill: localStorage.getItem("thaislm.hand.fill") !== "0" }; } catch { return { recover: false, smooth: false, fill: true }; } };
 
 type Ready = { delegate: Delegate; face: boolean; remember: string | null };
 type Frame = { frame: LmFrame | null; bs: number[] | null };

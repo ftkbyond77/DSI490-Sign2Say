@@ -158,6 +158,11 @@ export async function vocabList(): Promise<string[]> {
   return [...(v.concepts as string[]), ...Array.from({ length: 26 }, (_, i) => String.fromCharCode(65 + i))];
 }
 
+/** Phase 4: wake the voice's GPU (laptop clocks drop when idle) right before a sentence is coming; fire-and-forget, never throws. */
+export function warmVoice(): void {
+  try { fetch("/tts/v1/warm", { method: "POST", keepalive: true }).catch(() => {}); } catch { /* old server / offline */ }
+}
+
 /** Speak a text (a "[?]" or "…" in it = a pause / soft hum). Throws a readable message when the voice cannot answer. */
 export async function speak(text: string, voice: Voice = "male", emotion?: string | null, intensity?: number | null): Promise<ArrayBuffer> {
   const body: Record<string, unknown> = { text, voice };

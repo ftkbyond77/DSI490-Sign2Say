@@ -21,6 +21,7 @@ the 48x48 members only, so an old client still works.
 from __future__ import annotations
 
 import json
+import os
 import logging
 import math
 import time
@@ -166,8 +167,38 @@ class _Member:
         self.idx = np.array([order.index(c) for c in classes])
         self.has_feat = len(self.sess.get_outputs()) > 1                       # a graph that also returns its penultimate features
         self.last_feat = None
+        from collections import OrderedDict
+        import threading
+        self._cache, self._cache_lock, self.cache_max = OrderedDict(), threading.Lock(), int(os.environ.get("FACE_CACHE", "1024"))
 
     def logits(self, crops48, crops96):
+        """Per-crop results with an exact cache (phase 4): the web sends every crop twice — to /v1/face while the person signs, then again
+        with the utterance in /v1/translate (≈ 75 ms of the B2 net per crop on 2 threads: 0.7-3 s per request). A crop's logits / features
+        do not depend on the other crops of its batch (measured bit-identical at batch 1, 5 and 21), so a crop seen before is answered from
+        the cache (key = its pixels) and only new crops run. FACE_CACHE=0 = no cache."""
+        src = crops48 if self.kind == "fer48" else crops96
+        if not self.cache_max or src is None or not len(src):
+            return self._logits(crops48, crops96)
+        arr = np.asarray(src, np.uint8)
+        keys = [arr[i].tobytes() for i in range(len(arr))]
+        with self._cache_lock:
+            miss = list(dict.fromkeys(k for k in keys if k not in self._cache))
+            if miss:
+                at = {k: i for i, k in enumerate(keys)}
+                sub = arr[[at[k] for k in miss]]
+                z = self._logits(sub, None) if self.kind == "fer48" else self._logits(None, sub)
+                f = self.last_feat
+                for j, k in enumerate(miss):
+                    self._cache[k] = (z[j], None if f is None else f[j])
+                while len(self._cache) > self.cache_max:
+                    self._cache.popitem(last=False)
+            rows = [self._cache[k] for k in keys]
+            for k in keys:
+                self._cache.move_to_end(k)
+        self.last_feat = np.stack([r[1] for r in rows]).astype(np.float32) if self.has_feat and rows[0][1] is not None else None
+        return np.stack([r[0] for r in rows])
+
+    def _logits(self, crops48, crops96):
         if self.kind == "fer48":
             return self.sess.run(None, {self.inp: np.asarray(crops48, np.float32).reshape(-1, 1, 48, 48)})[0][:, self.idx]
         import cv2
@@ -236,6 +267,7 @@ class FaceFER:
         self.dir, self.cfg = d, json.loads((d / "config.json").read_text(encoding="utf-8"))
         import onnxruntime as ort
         so = ort.SessionOptions(); so.intra_op_num_threads = threads; so.log_severity_level = 3
+        so.add_session_config_entry("session.intra_op.allow_spinning", "0")    # phase 4: runs NEXT to the sign model now — no busy-wait stealing its cores
         self.classes = self.cfg.get("classes", CLASSES)
         members = self.cfg.get("members") or [dict(onnx=self.cfg.get("onnx", "face_fer.onnx"), kind="fer48", temperature=self.cfg.get("temperature", 1.0))]
         self.members = [_Member(d, m, self.classes, so, providers or ["CPUExecutionProvider"]) for m in members]
@@ -466,14 +498,30 @@ class FaceBranch:
         """A whole utterance: crops (t in seconds, same clock as the sign frames; t0 = the first sign frame's time) → frame-level
         smoothed track, the utterance summary and one summary per sign segment (`segments`: [{t0, t1}] in seconds from the utterance start).
         The summary is a vote of the VALID frames weighted by confidence × quality — never one frame."""
+        return self.finish(self.prepare(crops, t0), segments)
+
+    def prepare(self, crops, t0=None):
+        """The expensive half of process(): the nets over every crop (independent of the sign segments). sign-api runs it on the face thread
+        WHILE the sign pipeline runs (phase 4), then finish() adds the segment summaries — the same calls on the same inputs as process()."""
         t_start = time.perf_counter()
         try:
             if not crops:
-                return self._empty("no face crops")
+                return dict(error="no face crops", t_start=t_start)
             t, G, Q, G96 = self._frames(crops)
             t0 = float(t[0]) if t0 is None else float(t0)
             rel = t - t0
-            fr = self.model.frame_results(G, Q, rel, G96)
+            return dict(fr=self.model.frame_results(G, Q, rel, G96), rel=rel, t_start=t_start)
+        except Exception as e:  # noqa: BLE001
+            self.errors += 1
+            log.exception("face branch failed: %s", e)
+            return dict(error=f"{type(e).__name__}: {e}", t_start=t_start)
+
+    def finish(self, prep, segments=None):
+        """prepare()'s frame results + the sign segments → the result process() returns."""
+        if "error" in prep:
+            return self._empty(prep["error"])
+        t_start, fr, rel = prep["t_start"], prep["fr"], prep["rel"]
+        try:
             sm = ExpressionSmoother(self.model.classes, **self.sm_cfg)
             track = [dict(sm.update(f), t=float(f["t"]), raw=f["expression"], raw_confidence=f["confidence"], quality=f["quality"]) for f in fr]
             for tr in track:

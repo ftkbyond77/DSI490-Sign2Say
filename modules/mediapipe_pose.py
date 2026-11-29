@@ -56,7 +56,7 @@ def ensure_model(path=MODEL_PATH):
 class Holistic:
     """One MediaPipe HolisticLandmarker in VIDEO mode (tracking across frames). Create one per video (timestamps restart)."""
 
-    def __init__(self, model_path=None, min_pose=0.5, min_hand=0.5, recover=None):
+    def __init__(self, model_path=None, min_pose=0.5, min_hand=0.5, recover=None, fill=None):
         """recover: the hand recovery layer (modules/hand_recovery.py) — a lost hand is searched again on a zoomed crop. None = on unless
         THAISLM_HAND_RECOVERY=0; False = exactly the plain Holistic output."""
         from mediapipe.tasks.python import BaseOptions, vision
@@ -68,11 +68,14 @@ class Holistic:
         self.rec = None
         if (hand_recovery.enabled() if recover is None else recover):
             self.rec = hand_recovery.HandRecovery(near=model_path or MODEL_PATH)
+        self.fill = hand_recovery.HandFill(near=model_path or MODEL_PATH) if (hand_recovery.fill_enabled() if fill is None else fill) else None   # phase 4
 
     def close(self):
         self.lm.close()
         if self.rec is not None:
             self.rec.close()
+        if self.fill is not None:
+            self.fill.close()
 
     def frame(self, rgb, t_ms):
         import mediapipe as mp
@@ -87,6 +90,8 @@ class Holistic:
             rh[:] = [(p.x, p.y, p.z) for p in r.right_hand_landmarks]
         if self.rec is not None:
             lh, rh = self.rec.apply(rgb, pose, lh, rh, t_ms)
+        if self.fill is not None:
+            lh, rh = self.fill.apply(rgb, pose, lh, rh, t_ms)
         if r.face_landmarks:
             fl = r.face_landmarks
             face[:] = [(fl[i].x, fl[i].y) for i in MESH68]
@@ -144,7 +149,7 @@ def extract(video, fps=25.0, crop=None, max_side=1280, model_path=None, progress
         src_fps = 25.0
     hol = Holistic(model_path)
     norm = ExposureNorm() if normalize else None
-    T, P, L, R, F, B = [], [], [], [], [], []
+    T, P, L, R, F, B, FL = [], [], [], [], [], [], []
     i, next_t, hw = 0, 0.0, None
     try:
         while True:
@@ -166,6 +171,7 @@ def extract(video, fps=25.0, crop=None, max_side=1280, model_path=None, progress
             rgb = cv2.cvtColor(fr, cv2.COLOR_BGR2RGB)
             pose, lh, rh, face, bs = hol.frame(norm(rgb) if norm else rgb, t * 1000.0)
             T.append(t); P.append(pose); L.append(lh); R.append(rh); F.append(face); B.append(bs)
+            FL.append(hol.fill.last if hol.fill is not None else (False, False))
             if progress and n_src and len(T) % 25 == 0:
                 progress(min(i / n_src, 1.0))
     finally:
@@ -173,7 +179,7 @@ def extract(video, fps=25.0, crop=None, max_side=1280, model_path=None, progress
     if not T:
         return None
     return dict(t=np.array(T, np.float64), hw=np.array(hw if hw else (0, 0), np.int32), pose=np.stack(P), lh=np.stack(L), rh=np.stack(R),
-                face=np.stack(F), bs=np.stack(B), src_fps=np.float32(src_fps))
+                face=np.stack(F), bs=np.stack(B), src_fps=np.float32(src_fps), filled=np.array(FL, bool).reshape(-1, 2))
 
 
 def from_browser(frames, hw):
@@ -182,8 +188,12 @@ def from_browser(frames, hw):
     n = len(frames)
     pose = np.zeros((n, 33, 4), np.float32); lh = np.zeros((n, 21, 3), np.float32); rh = np.zeros((n, 21, 3), np.float32)
     face = np.zeros((n, 68, 2), np.float32); bs = np.zeros((n, 52), np.float32); t = np.zeros(n, np.float64)
+    filled = np.zeros((n, 2), bool)                                       # phase 4: "fl" = [left, right] hand came from the worker's full-frame fill
     for k, f in enumerate(frames):
         t[k] = float(f.get("t", 0.0)) / 1000.0
+        fl = f.get("fl") or []
+        if len(fl) == 2:
+            filled[k] = [bool(fl[0]), bool(fl[1])]
         for arr, key, d in ((pose, "pose", 4), (lh, "lh", 3), (rh, "rh", 3), (face, "face", 2)):
             v = f.get(key) or []
             if len(v):
@@ -194,7 +204,8 @@ def from_browser(frames, hw):
             b = np.asarray(f["bs"], np.float32)[:52]; bs[k, :len(b)] = b
     pose[pose[..., 3] == 0, 3] = np.where(np.abs(pose[pose[..., 3] == 0, :2]).sum(-1) > 0, 1.0, 0.0)
     t = t - t[0] if n else t
-    return dict(t=t, hw=np.array(hw, np.int32), pose=pose, lh=lh, rh=rh, face=face, bs=bs, src_fps=np.float32(n / max(t[-1], 1e-3) if n > 1 else 25))
+    return dict(t=t, hw=np.array(hw, np.int32), pose=pose, lh=lh, rh=rh, face=face, bs=bs, src_fps=np.float32(n / max(t[-1], 1e-3) if n > 1 else 25),
+                filled=filled)
 
 
 def to_mp75(raw, vis_thr=0.5):

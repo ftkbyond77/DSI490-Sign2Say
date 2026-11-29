@@ -52,9 +52,66 @@ def ort_providers(device="cpu"):
     return [(p, ORT_OPTS[p]) if p in ORT_OPTS else p, "CPUExecutionProvider"]
 
 
+def gcn_matmul(model):
+    """Exact graph rewrite for the CPU (phase-4 latency): every ST-GCN Einsum "nkctv,kvw->nctw" with a constant adjacency A becomes
+    Transpose(x → n c t k v) · Reshape(n c t (k v)) · MatMul(A reshaped to (k v) w) — the same weights and the same sum. ONNX Runtime's
+    Linux CPU Einsum kernel is slow for this pattern (sign-api container: 57 % of the encoder pass, 292 of 512 ms at T = 140; the old
+    "docker encoder 2x slower than the host"). Measured bit-identical outputs (max |diff| 0.0, T 30-400, batch 1/4;
+    scripts/latency_opt/encoder_matmul.py). `model` = onnx.ModelProto (changed in place) → number of rewritten nodes."""
+    from onnx import helper, numpy_helper
+    g = model.graph
+    init = {t.name: t for t in g.initializer}
+    nodes, n_rw = [], 0
+    for n in g.node:
+        eq = next((a.s.decode() for a in n.attribute if a.name == "equation"), None) if n.op_type == "Einsum" else None
+        if eq != "nkctv,kvw->nctw" or n.input[1] not in init:
+            nodes.append(n)
+            continue
+        A = numpy_helper.to_array(init[n.input[1]])                         # [k, v, w]
+        k, v, w = A.shape
+        an, sh, p = n.input[1] + "_kv_w", n.name + "_shape", n.name
+        if an not in init:
+            init[an] = numpy_helper.from_array(np.ascontiguousarray(A.reshape(k * v, w)), an)
+            g.initializer.append(init[an])
+        g.initializer.append(numpy_helper.from_array(np.array([0, 0, 0, k * v], np.int64), sh))
+        nodes += [helper.make_node("Transpose", [n.input[0]], [p + "_tr"], name=p + "_tr", perm=[0, 2, 3, 1, 4]),
+                  helper.make_node("Reshape", [p + "_tr", sh], [p + "_rs"], name=p + "_rs"),
+                  helper.make_node("MatMul", [p + "_rs", an], list(n.output), name=p + "_mm")]
+        n_rw += 1
+    if n_rw:
+        del g.node[:]
+        g.node.extend(nodes)
+        used = {i for nd in g.node for i in nd.input}
+        keep = [t for t in g.initializer if t.name in used]
+        del g.initializer[:]
+        g.initializer.extend(keep)
+    return n_rw
+
+
+def _fast_model(path, prov):
+    """The model to hand to ONNX Runtime: on the CPU provider, the gcn_matmul-rewritten graph as bytes (when the `onnx` package is installed
+    and the graph has the pattern); otherwise the file path unchanged. THAISLM_ENC_MM=0 = always the original file (rollback)."""
+    want = prov[0][0] if isinstance(prov[0], tuple) else prov[0]
+    if want != "CPUExecutionProvider" or os.environ.get("THAISLM_ENC_MM", "1") == "0":
+        return str(path)
+    try:
+        import onnx
+        m = onnx.load(str(path))
+        if not any(n.op_type == "Einsum" for n in m.graph.node) or not gcn_matmul(m):
+            return str(path)
+        return m.SerializeToString()
+    except Exception as e:  # noqa: BLE001  (no onnx package, a graph >2 GB, …) → the original file, exactly as before
+        print(f"onnxruntime: GCN MatMul rewrite skipped for {Path(path).name} ({e})")
+        return str(path)
+
+
 def ort_session(path, so, prov):
     """InferenceSession on `prov`; a GPU provider that fails to start (driver, unsupported op) → CPU instead of an error."""
     import onnxruntime as ort
+    if Path(path).name.startswith("encoder") and Path(path).suffix == ".onnx":
+        src = _fast_model(path, prov)
+        if not isinstance(src, str):
+            return ort.InferenceSession(src, so, providers=prov)
     try:
         s = ort.InferenceSession(str(path), so, providers=prov)
     except Exception as e:  # noqa: BLE001

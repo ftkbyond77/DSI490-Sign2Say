@@ -118,6 +118,24 @@ def lm_bank(path, n_concepts, allowed=None, fold=None, keep=None):
     return Bank(z["Z"][ok].astype(np.float32), c[ok], n_concepts, allowed)
 
 
+def prune_filled_hands(raw, gap_s):
+    """Phase 4 hand fill (modules/hand_recovery.HandFill, web worker fillHands): raw["filled"] [T,2] marks the hands that came from the full-frame
+    Hand Landmarker instead of Holistic. A filled hand inside a short gap of Holistic's own hand (bounded by real hands, ≤ gap_s — the gap the
+    schema interpolates) is removed, so where Holistic was fine the input is exactly what it was before the fill; only longer / edge gaps keep it.
+    Measured (scripts/extractor_eval.py, 83 test videos): labelled correct-shown 53 → 53, correct-top 57 → 57, wrong-shown 3 → 3 (all fills: 52)."""
+    f = raw.get("filled") if isinstance(raw, dict) else None
+    if f is None or not np.asarray(f).any():
+        return raw
+    from .hand_recovery import keep_fill
+    raw = dict(raw); f = np.asarray(f, bool)
+    for j, k in enumerate(("lh", "rh")):
+        has = np.abs(raw[k]).reshape(len(raw[k]), -1).sum(1) > 0
+        drop = f[:, j] & ~keep_fill(f[:, j], has, np.asarray(raw["t"], np.float64), gap_s)
+        if drop.any():
+            raw[k] = raw[k].copy(); raw[k][drop] = 0
+    return raw
+
+
 class SignPipeline:
     def __init__(self, model_dir=MODEL, backend="onnx", device="cpu", vocab="conversation", use_llm=True, use_face=True, bank_file=None):
         """bank_file: another bank (e.g. artifacts/eval/bank_eval.npz = training signers only, for honest evaluation)."""
@@ -346,6 +364,7 @@ class SignPipeline:
         if "kp" in raw and "sc" in raw and "pose" not in raw:      # already Standard Schema (prepared landmarks: tune replays, v10)
             d = dict(kp=np.asarray(raw["kp"], np.float32), sc=np.asarray(raw["sc"], np.float32), hw=raw["hw"])
         else:
+            raw = prune_filled_hands(raw, float(self.spot_all.get("hand_gap_s", 0.2)))
             d = to_standard(raw, gap_s=float(self.spot_all.get("hand_gap_s", 0.2)))     # live webcams drop hands for longer
         kp, sc, hw = d["kp"], d["sc"], tuple(int(x) for x in d["hw"])
         present = sc[:, [0, SH_L, SH_R]].mean(1) > 0.5

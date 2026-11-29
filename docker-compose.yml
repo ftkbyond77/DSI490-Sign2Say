@@ -72,6 +72,12 @@ services:
       dockerfile: webapp/tts/Dockerfile
     volumes:
       - ${SPEECH_MODEL_DIR:-./models/Speech-model-v4-TTS}:/app/speech-model:ro   # speech v4: fine-tuned ThonburianTTS, youthful male / female voices, 7 emotions (rollback: SPEECH_MODEL_DIR=./models/Speech-model-v3-TTS)
+    environment:
+      # phase 4 sampler (empty = the model's config.json: 7 EPSS steps + Sway -1, ~0.65 s per sentence on an RTX 2050);
+      # the old sampler (16 steps, no sway, ~1.6 s): SPEECH_NFE=16 SPEECH_SWAY=0 docker compose up
+      - SPEECH_NFE=${SPEECH_NFE:-0}
+      - SPEECH_SWAY=${SPEECH_SWAY:-}
+      - SPEECH_CFG_UNTIL=${SPEECH_CFG_UNTIL:-}
     deploy:
       resources:
         reservations:

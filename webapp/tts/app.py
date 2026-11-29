@@ -38,7 +38,9 @@ log = logging.getLogger("tts")
 SPEECH_MODEL = _P(os.environ.get("SPEECH_MODEL", _root / "models" / "Speech-model-v4-TTS"))
 SPEECH_DEVICE = os.environ.get("SPEECH_DEVICE", "auto")          # auto | cpu (cpu = MMS voice only) | cpu-v4 (v4 on the CPU, for a laptop)
 MIX_DIR = _P(os.environ.get("SPEECH_MIX_DIR", _root / "TTS-Lab" / "emo_ref"))   # speech_mix.py + policy.json + refs_final.csv (+ refs_final/*.flac)
-SPEECH_NFE = int(os.environ.get("SPEECH_NFE", "0"))                    # 0 = the model default (16 steps); fewer steps = faster, a little rougher (try 8 on a CPU)
+SPEECH_NFE = int(os.environ.get("SPEECH_NFE", "0"))                    # 0 = the model default (config.json: 7 EPSS steps since phase 4; 16 = the old setting)
+SPEECH_SWAY = os.environ.get("SPEECH_SWAY", "")                        # "" = the model default (config.json default_sway: -1 since phase 4; 0 = the old setting)
+SPEECH_CFG_UNTIL = os.environ.get("SPEECH_CFG_UNTIL", "")              # "" = guidance on every step; e.g. 0.5 = skip the unconditional pass for t >= 0.5 (~-17 %, emotion strength not verified)
 USE_MIX = os.environ.get("SPEECH_MIX", "1") != "0"                  # 1 (default): per-emotion method of policy.json (emotional reference / PSOLA); 0: plain v4
 EMOTIONS = ["neutral", "happy", "sad", "angry", "fear", "disgust", "surprise"]
 V3_VOICES = {"male": "masculine_1", "female": "feminine_1"}      # a v3 model folder has no "male"/"female" profile
@@ -59,7 +61,11 @@ def engine():
                 e = Speech(SPEECH_MODEL, device=dev, warm=False)                # warm=False: the constructor's own warm-up needs refs/male.wav (not in the repo); we warm below
                 if SPEECH_NFE:
                     e.nfe = SPEECH_NFE
-                    log.info("speech steps (nfe) = %s", SPEECH_NFE)
+                if SPEECH_SWAY:
+                    e.sway = float(SPEECH_SWAY)
+                if SPEECH_CFG_UNTIL and hasattr(e, "cfg_until"):
+                    e.cfg_until = float(SPEECH_CFG_UNTIL)
+                log.info("speech sampler: nfe=%s sway=%s epss=%s cfg_until=%s", e.nfe, e.sway, getattr(e, "epss", True), getattr(e, "cfg_until", 1.0))
                 try:
                     for v in ("male", "female"):                    # warm-up with the real settings: caches both default references
                         e.say("สวัสดีครับ วันนี้อากาศดี", voice=_profile_of(e, v))
@@ -180,6 +186,31 @@ def health():
     e = _E.get("e")
     return dict(ok=True, engine="thonburian-v4" if e is not None else "mms-cpu", device=getattr(e, "dev", "cpu"), model=SPEECH_MODEL.name,
                 voices=["male", "female"], emotions=EMOTIONS if getattr(e, "tags", None) else ["neutral"])
+
+
+@app.post("/v1/warm")
+def warm_gpu():
+    """Phase 4: raise the laptop GPU's clocks just before a sentence arrives (the web calls this when it sends the early sign request, ~0.6 s
+    before the text is known). One throwaway transformer pass on zeros (no random numbers drawn, no cache touched); skipped while a real
+    synthesis holds the GPU. Measured: after 8 s idle a new sentence took 0.86 s instead of 0.71 s warm."""
+    e = _E.get("e")
+    if e is None or getattr(e, "dev", "cpu") != "cuda":
+        return dict(ok=False, reason="no gpu voice")
+    if not _LOCK.acquire(blocking=False):
+        return dict(ok=False, reason="busy")
+    try:
+        import torch
+        t0 = time.time()
+        m = e.model
+        dt = next(m.parameters()).dtype
+        with torch.inference_mode():
+            x = torch.zeros(1, 400, m.num_channels, device="cuda", dtype=dt)
+            m.transformer(x=x, cond=x, text=torch.zeros(1, 40, dtype=torch.long, device="cuda"), time=torch.tensor(0.5, device="cuda", dtype=dt),
+                          mask=None, cfg_infer=True, cache=False)
+            torch.cuda.synchronize()
+        return dict(ok=True, ms=round((time.time() - t0) * 1000, 1))
+    finally:
+        _LOCK.release()
 
 
 @app.get("/v1/voices")
