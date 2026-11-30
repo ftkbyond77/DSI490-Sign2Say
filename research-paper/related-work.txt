@@ -932,3 +932,65 @@ W. Phase 4 — end-to-end latency (prompt/phase4/latency_opt1.md, 2026-11-29; re
      ~0.6 s before the sentence exists; it draws no random numbers and never blocks a real synthesis.
  OUR IDEA W-c · Device-tier voice policy (auto-detect, every device): NVIDIA GPU -> ThonburianTTS-v4 EPSS-7+Sway (~0.65 s); no GPU / Mac -> MMS-TTS VITS
      on the CPU (~0.5 s; v4 on CPU is 14 s even at 7 steps). The sign side is CPU-only ONNX on every device.
+
+==========================================================================================================================================================
+X. Phase 4 opt2 — production start-up, model lifecycle, browser initialisation (prompt/phase4/latency_opt2.md, 2026-11-30;
+   result_reporting/lantency_phase4_opt2.md)
+==========================================================================================================================================================
+  (Verified = [verify]: written from memory / documentation knowledge on 2026-11-30, not re-checked online — check before submission.)
+
+[X1] Docker Inc. · Docker Desktop file sharing (bind mounts from the Windows / macOS host: gRPC-FUSE / virtiofs / 9P into the Linux VM) and named
+     volumes (docs.docker.com/storage/volumes, "Volumes are the preferred mechanism for persisting data"; performance notes for Docker Desktop)
+     Where in OUR project : modules/model_sync.py, docker-compose.yml (volume model-cache)
+     How we use it       : measured in our own container: 643 MB checkpoint read sequentially 4.5-5.2 s from the bind mount vs 0.25 s from a named
+                           volume; safetensors MEMORY-MAPS the file, and page-faulting an mmap through the file-sharing layer is far slower
+                           (39-54 s at every start in end-to-end-time2.pdf). The bind-mounted folder stays the source of truth; a verified copy
+                           (SHA-256 per file, atomic publish, hard-linked unchanged files, two versions kept) lives on the volume.
+     Status              : USED
+     Verified            : [verify]
+
+[X2] Hugging Face · safetensors (zero-copy, memory-mapped tensor format) ; huggingface_hub local_files_only / HF_HUB_OFFLINE
+     Where in OUR project : models/Speech-model-v4-TTS/tts.py (_lean_load_model, _lean_load_vocoder)
+     How we use it       : mmap explains WHY the bind mount hurts this file far more than a sequential read; the Vocos vocoder is now resolved from
+                           the image's local cache first (no Hub request at start; online only if the cache is missing).
+     Status              : USED
+     Verified            : [verify]
+
+[X3] Kubernetes authors · Liveness, readiness and startup probes (kubernetes.io/docs/tasks/configure-pod-container/configure-liveness-readiness-startup-probes)
+     ; Docker HEALTHCHECK / compose healthcheck · M. Nygard · Release It! (2nd ed., 2018): bounded queues, fail fast, back-pressure
+     Where in OUR project : webapp/tts/app.py (/health/live, /health/ready, bounded start-up wait), webapp/tts/Dockerfile HEALTHCHECK
+     How we use it       : the process answers from the first second (liveness); readiness only after load + warm-up; a request during start-up
+                           waits at most SPEECH_READY_WAIT_S with at most SPEECH_READY_QUEUE waiters, then an explained 503 + Retry-After.
+     Status              : USED
+     Verified            : [verify]
+
+[X4] Python Software Foundation · PEP 690 (lazy imports, rejected) / importlib.util.LazyLoader ; python -X importtime
+     Where in OUR project : models/Speech-model-v4-TTS/tts.py (_f5: package without its __init__)
+     How we use it       : -X importtime showed f5_tts.infer.utils_infer pulling the TRAINING stack (Trainer -> wandb / datasets / matplotlib) and
+                           transformers.pipeline (-> torchvision -> torch._dynamo): ~20 s of the tts start for nothing used at inference. Importing only
+                           DiT / CFM / utils (same code, same weights) cuts it to ~9 s; the full import stays as the automatic fallback.
+     Status              : USED
+     Verified            : [verify]
+
+[X5] ONNX Runtime developers · Graph optimizations: offline mode / optimized_model_filepath (onnxruntime.ai/docs/performance/model-optimizations)
+     Where in OUR project : modules/runtime.py (_derived_path: the phase-4 GCN MatMul rewrite saved once on the cache volume)
+     How we use it       : the docs warn that a model saved AFTER ORT's own optimisations can be tied to the EP / hardware; we therefore save only
+                           OUR exact rewrite (the same bytes ORT received in phase 4, keyed by source size+mtime, rewrite version, onnx version) and
+                           let ORT optimise at load as before -> identical session input, identical outputs (golden 0 differences).
+     Status              : ADAPTED
+     Verified            : [verify]
+
+[X6] Google · MediaPipe Tasks for Web (tasks-vision 1.0.1): GPU / CPU delegates; W3C · Web Storage (localStorage); WEBGL_debug_renderer_info
+     Where in OUR project : webapp/web/lib/mpProfile.ts (persistent hardware profile), lib/detector.ts, lib/holistic.ts
+     How we use it       : the full-GPU Holistic graph (with face blendshapes) fails on the test laptop after ~10.2 s; the set-up that works is now
+                           remembered per browser version + WebGL renderer + pipeline version (was 30 minutes); a CPU-only result still expires.
+     Status              : USED
+     Verified            : [verify]
+
+ OUR IDEA X-a · Contention-aware start-up: the slow first face call after `compose up` (0.75-1.64 s, past the 1.5 s deadline) is NOT the face
+     model's own start (a clean process: first 12-crop call 0.72 s vs 0.60 s warm, no first-shape penalty for batch 1-16) but the CPU the
+     voice service burned next to it for 60-85 s (imports, mmap page faults, MMS fallback). Shortening and ordering the voice's start-up
+     (primary first, fallback later) fixes the sign side without touching it.
+ OUR IDEA X-b · Self-populating, verified model cache: one compose volume + a 150-line module gives the start-up speed of "bake the model into the
+     image" while keeping the mounted folder as the single source of truth (one-variable rollback, no image rebuild for a new model, works
+     unchanged on Linux / macOS / Windows hosts).

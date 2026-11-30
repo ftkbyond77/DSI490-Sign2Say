@@ -8,6 +8,11 @@
                    pieces     [{text, emotion?, intensity?}, …] → one waveform (e.g. a sentence with a happy part and a surprised part)
                    text       "…" / "___" / "[?]" = a sign the system could not read → a natural pause or soft hum, never a guessed word
   GET  /v1/voices · GET /v1/health
+  GET  /health/live   200 while the process runs (Docker / orchestrator liveness)
+  GET  /health/ready  200 once the voice is loaded AND warmed, else 503 {"detail": "starting", "state": syncing|loading|warming|failed}
+Lifecycle (phase 4 · latency opt2): the server answers at once; the model is copied to the model-cache volume (modules/model_sync.py),
+loaded and warmed in a background thread, and only then is the service ready. A /v1/speak that arrives before that waits (at most
+SPEECH_READY_WAIT_S, at most SPEECH_READY_QUEUE requests) instead of failing; beyond that it gets an explained 503 with Retry-After.
 Engine: the v4 model on a CUDA GPU (SPEECH_MODEL = the mounted model folder; rollback to v3 = mount models/Speech-model-v3-TTS, its voices are
 mapped and the emotion is ignored); MMS-TTS Thai (VITS, CPU) when there is no GPU, or for the one request where the GPU fails (out of memory) —
 so the speak button always answers.
@@ -29,9 +34,10 @@ if (_root / "modules").is_dir() and str(_root) not in sys.path:      # running f
     sys.path.insert(0, str(_root))
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import Response
+from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from modules.model_sync import local_copy
 from modules.tts import synthesize_wav_bytes, wav_bytes
 
 log = logging.getLogger("tts")
@@ -46,6 +52,18 @@ EMOTIONS = ["neutral", "happy", "sad", "angry", "fear", "disgust", "surprise"]
 V3_VOICES = {"male": "masculine_1", "female": "feminine_1"}      # a v3 model folder has no "male"/"female" profile
 _E = {}
 _LOCK = threading.Lock()                                          # one synthesis at a time on the GPU
+_READY = threading.Event()
+_STATE = dict(state="starting", since=time.time(), steps={})
+READY_WAIT_S = float(os.environ.get("SPEECH_READY_WAIT_S", "15"))   # a request during start-up waits this long for the voice, then 503
+READY_QUEUE = int(os.environ.get("SPEECH_READY_QUEUE", "4"))        # at most this many requests wait; more → 503 at once (no unbounded queue)
+_waiting = threading.BoundedSemaphore(READY_QUEUE)
+
+
+def _step(state):
+    now = time.time()
+    _STATE["steps"][_STATE["state"]] = round(now - _STATE["since"], 2)
+    _STATE.update(state=state, since=now)
+    log.warning("tts state → %s %s", state, _STATE["steps"])
 
 
 def engine():
@@ -55,27 +73,33 @@ def engine():
         try:
             import torch
             dev = "cuda" if (SPEECH_DEVICE != "cpu" and torch.cuda.is_available()) else ("cpu" if SPEECH_DEVICE == "cpu-v4" else None)   # cpu-v4: the v4 voice on the CPU (slow, ~20 s per sentence; for trying it on a laptop)
-            if dev and (SPEECH_MODEL / "model.safetensors").exists():
-                sys.path.insert(0, str(SPEECH_MODEL))
+            md = _E.get("dir", SPEECH_MODEL)                       # the verified copy on the model-cache volume (or the mounted folder)
+            if dev and (md / "model.safetensors").exists():
+                sys.path.insert(0, str(md))
                 from tts import Speech                              # noqa: E402  (tts.py ships inside the model folder)
-                e = Speech(SPEECH_MODEL, device=dev, warm=False)                # warm=False: the constructor's own warm-up needs refs/male.wav (not in the repo); we warm below
+                e = Speech(md, device=dev, warm=False)               # warm=False: the constructor's own warm-up needs refs/male.wav (not in the repo); we warm below
                 if SPEECH_NFE:
                     e.nfe = SPEECH_NFE
                 if SPEECH_SWAY:
                     e.sway = float(SPEECH_SWAY)
                 if SPEECH_CFG_UNTIL and hasattr(e, "cfg_until"):
                     e.cfg_until = float(SPEECH_CFG_UNTIL)
-                log.info("speech sampler: nfe=%s sway=%s epss=%s cfg_until=%s", e.nfe, e.sway, getattr(e, "epss", True), getattr(e, "cfg_until", 1.0))
-                try:
-                    for v in ("male", "female"):                    # warm-up with the real settings: caches both default references
-                        e.say("สวัสดีครับ วันนี้อากาศดี", voice=_profile_of(e, v))
-                    if getattr(e, "tags", None):
-                        e.say("ดีใจจัง", voice=_profile_of(e, "male"), emotion="happy", intensity=0.5)
-                    plain_ok = True
-                except FileNotFoundError:                           # refs/*.wav are not in the repo (only on the GPU box): plain v4 cannot speak, the mix (THAI-SER refs) can
-                    log.warning("v4 default references (models/Speech-model-v4-TTS/refs) missing — plain v4 unavailable, trying the emotion mix only")
-                    plain_ok = False
+                log.info("speech sampler: nfe=%s sway=%s epss=%s cfg_until=%s lean_import=%s", e.nfe, e.sway, getattr(e, "epss", True),
+                         getattr(e, "cfg_until", 1.0), getattr(getattr(e, "_f5", None), "lean", False))
+                _step("warming")
                 mix = _load_mix(e)
+                plain_ok = True
+                if mix is None or os.environ.get("SPEECH_WARM_PLAIN") == "1":   # plain v4 answers the requests → warm it with the real settings
+                    try:
+                        for v in ("male", "female"):
+                            e.say("สวัสดีครับ วันนี้อากาศดี", voice=_profile_of(e, v))
+                        if getattr(e, "tags", None):
+                            e.say("ดีใจจัง", voice=_profile_of(e, "male"), emotion="happy", intensity=0.5)
+                    except FileNotFoundError:                       # refs/*.wav are not in the repo (only on the GPU box): plain v4 cannot speak
+                        log.warning("v4 default references (models/Speech-model-v4-TTS/refs) missing — plain v4 unavailable")
+                        plain_ok = False
+                # opt2: with the mix loaded every male / female request goes through it (seeded), so phase 4's plain-voice warm-up (three more
+                # sentences before the mix, ~3 s) warmed a path production does not use; the mix warm-up covers the GPU kernels.
                 if plain_ok or mix is not None:
                     _E["e"], _E["mix"] = e, mix
                 else:
@@ -99,12 +123,33 @@ def _load_mix(e):
     try:
         sys.path.insert(0, str(MIX_DIR))
         from speech_mix import MixSpeech                            # noqa: E402
-        m = MixSpeech(SPEECH_MODEL, refs=MIX_DIR / "refs_final.csv", policy=MIX_DIR / "policy.json", device=e.dev, speech=e)
+        m = MixSpeech(e.dir, refs=MIX_DIR / "refs_final.csv", policy=MIX_DIR / "policy.json", device=e.dev, speech=e)
         m.say("สวัสดีครับ วันนี้อากาศดี", voice="male"); m.say("ดีใจจัง", voice="female", emotion="happy", intensity=0.5)
+        _precache_refs(e)
         return m
     except Exception:                                               # noqa: BLE001
         log.exception("speech mix not available — plain v4")
         return None
+
+
+def _precache_refs(e):
+    """Text-independent conditioning, once: every reference voice of the mix (THAI-SER clips + profiles) is trimmed / resampled / moved to the
+    GPU now instead of inside the first sentence that uses that speaker × emotion, and the Praat (PSOLA) library of the emotion layer is
+    imported. The same tensors as before — only computed earlier."""
+    t0, n = time.time(), 0
+    for v in list(e.voices):
+        try:
+            e._voice(v)
+            n += 1
+        except Exception:  # noqa: BLE001  (a missing reference file: that voice stays lazy, as before)
+            pass
+    try:
+        import numpy as np
+        from tts import emotionize
+        emotionize(0.3 * np.sin(np.linspace(0, 2 * np.pi * 120, 24000)).astype(np.float32), "happy", 0.5)
+    except Exception:  # noqa: BLE001
+        pass
+    log.warning("reference conditioning cached: %d voices in %.1f s", n, time.time() - t0)
 
 
 def _profile_of(e, voice: str) -> str:
@@ -172,20 +217,66 @@ class SpeakRequest(BaseModel):
     gap_s: float = Field(0.8, ge=0.2, le=2.0)
 
 
-@app.on_event("startup")
-def warm():
-    engine()
+def _mms():
     try:
+        t0 = time.time()
         synthesize_wav_bytes("สวัสดี")
+        log.warning("MMS-TTS fallback voice loaded in %.1f s", time.time() - t0)
     except Exception:                                               # noqa: BLE001  (MMS not downloaded: the v4 voice may still work)
         log.exception("MMS-TTS fallback voice not available")
 
 
+def _boot():
+    """Container start → copy/verify the model on the cache volume → load → warm → ready. The MMS fallback voice is loaded before ready only
+    when it IS the voice (no GPU); next to the GPU voice it loads after ready, later, in this thread (a GPU failure before then loads it on
+    demand — the fallback still answers)."""
+    try:
+        _step("syncing")
+        _E["dir"] = local_copy(SPEECH_MODEL, label="speech", log=log.warning)
+        _step("loading")
+        e = engine()
+        if e is None:
+            _step("loading_cpu_voice")
+            _mms()
+        _step("ready")
+        _READY.set()
+        if e is not None and os.environ.get("SPEECH_MMS_PRELOAD", "1") != "0":
+            time.sleep(float(os.environ.get("SPEECH_MMS_DELAY_S", "20")))      # after the other services' start-up, not during it
+            _mms()
+    except Exception:                                               # noqa: BLE001
+        log.exception("tts start-up failed")
+        _step("failed")
+
+
+@app.on_event("startup")
+def warm():
+    threading.Thread(target=_boot, name="tts-boot", daemon=True).start()
+
+
+def _not_ready():
+    return JSONResponse(dict(detail="starting", state=_STATE["state"], seconds_in_state=round(time.time() - _STATE["since"], 1)),
+                        status_code=503, headers={"Retry-After": "3"})
+
+
+@app.get("/health/live")
+def health_live():
+    return dict(ok=_STATE["state"] != "failed", state=_STATE["state"])
+
+
+@app.get("/health/ready")
+def health_ready():
+    if not _READY.is_set():
+        return _not_ready()
+    return dict(ok=True, state=_STATE["state"], startup_s=_STATE["steps"])
+
+
 @app.get("/v1/health")
 def health():
+    if not _READY.is_set():
+        return _not_ready()
     e = _E.get("e")
     return dict(ok=True, engine="thonburian-v4" if e is not None else "mms-cpu", device=getattr(e, "dev", "cpu"), model=SPEECH_MODEL.name,
-                voices=["male", "female"], emotions=EMOTIONS if getattr(e, "tags", None) else ["neutral"])
+                voices=["male", "female"], emotions=EMOTIONS if getattr(e, "tags", None) else ["neutral"], startup_s=_STATE["steps"])
 
 
 @app.post("/v1/warm")
@@ -194,6 +285,8 @@ def warm_gpu():
     before the text is known). One throwaway transformer pass on zeros (no random numbers drawn, no cache touched); skipped while a real
     synthesis holds the GPU. Measured: after 8 s idle a new sentence took 0.86 s instead of 0.71 s warm."""
     e = _E.get("e")
+    if not _READY.is_set():
+        return dict(ok=False, reason="starting")
     if e is None or getattr(e, "dev", "cpu") != "cuda":
         return dict(ok=False, reason="no gpu voice")
     if not _LOCK.acquire(blocking=False):
@@ -215,6 +308,8 @@ def warm_gpu():
 
 @app.get("/v1/voices")
 def voices():
+    if not _READY.is_set():
+        return _not_ready()
     e = engine()
     return dict(voices=["male", "female"], profiles={k: v["voice_profile"] for k, v in e.voices.items() if "__" not in k} if e is not None else {}, emotions=EMOTIONS)
 
@@ -233,6 +328,14 @@ def _piece(text: str, emotion: str | None, intensity: float | None, default_i: f
 
 @app.post("/v1/speak")
 def speak(req: SpeakRequest):
+    if not _READY.is_set():                                         # start-up: a bounded wait, then an explained 503 (never an unbounded queue)
+        if not _waiting.acquire(blocking=False):
+            return _not_ready()
+        try:
+            if not _READY.wait(READY_WAIT_S):
+                return _not_ready()
+        finally:
+            _waiting.release()
     raw = [_piece(p.text, p.emotion or req.emotion, p.intensity, req.intensity, req.fallback_emotion) for p in req.pieces] if req.pieces else \
           [_piece(req.text or "", req.emotion, None, req.intensity, req.fallback_emotion)]
     pieces = tuple(p for p in raw if p[0].replace("[?]", "").replace("…", "").replace("_", "").strip())

@@ -10,19 +10,10 @@ export interface Detector {
   close(): void;
 }
 
-const SETUP_KEY = "thaislm.mp.setup";                    // the same remembered set-up as lib/holistic.ts
-// A failed GPU set-up is remembered so that a machine whose GPU never works does not pay the failed start every time — but only for SETUP_TTL_MS: a transient
-// failure (GPU memory full while another program held it) used to stick for ever ("CPU · 13 fps", hands not found) until the browser storage was cleared.
-const SETUP_TTL_MS = 30 * 60 * 1000;
-const SETUP_AT_KEY = "thaislm.mp.setup.at";
-const remembered = (): string | null => {
-  try {
-    const v = localStorage.getItem(SETUP_KEY), at = Number(localStorage.getItem(SETUP_AT_KEY) || 0);
-    if (v && (!at || Date.now() - at > SETUP_TTL_MS)) { localStorage.removeItem(SETUP_KEY); localStorage.removeItem(SETUP_AT_KEY); return null; }
-    return v;
-  } catch { return null; }
-};
-const remember = (d: string | null) => { try { if (d) { localStorage.setItem(SETUP_KEY, d); localStorage.setItem(SETUP_AT_KEY, String(Date.now())); } else { localStorage.removeItem(SETUP_KEY); localStorage.removeItem(SETUP_AT_KEY); } } catch { /* storage blocked */ } };
+// The set-up that worked on this browser + GPU is remembered (lib/mpProfile.ts, the same profile as lib/holistic.ts): a working GPU set-up
+// for good (opt2; was 30 minutes → a ~10 s failed full-GPU test again after every break), a CPU-only result for 30 minutes (a transient
+// failure — GPU memory full while another program held it — must not pin the page to the CPU).
+import { rememberedSetup as remembered, rememberSetup as remember } from "./mpProfile";
 const WORKER_URL = "/workers/holistic.worker.js?v=5";        // v5: full-frame hand fill (bumped so browsers drop the cached v2 worker)
 // Hand recovery (public/workers/holistic.worker.js, port of modules/hand_recovery.py): OFF by default in the browser — measured in real Chrome on the iPhone clips it
 // recovered ≤ 1 point of missing hands but made p95 frame time 64 → 216 ms (a Hand Landmarker run on the CPU inside the worker). Turn on with

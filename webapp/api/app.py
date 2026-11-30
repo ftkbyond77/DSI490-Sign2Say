@@ -47,7 +47,10 @@ if __package__:
 else:
     from request_cache import save_request
 
-MODEL_DIR = Path(os.environ.get("THAISLM_MODELS", "/app/models"))
+from modules.model_sync import local_copy
+
+# opt2: the mounted model folders are read from their verified copy on the model-cache volume (MODEL_CACHE; Windows bind mounts read slowly)
+MODEL_DIR = local_copy(Path(os.environ.get("THAISLM_MODELS", "/app/models")), label="sign", log=logging.getLogger("sign-api").warning)
 TTS_URL = os.environ.get("TTS_URL", "http://tts:8001")
 TTS_URLS = [u.strip() for u in TTS_URL.split(",") if u.strip()]             # v10: GPU voice first, CPU voice as the fallback
 MAX_FRAMES = int(os.environ.get("MAX_FRAMES", 25 * 60))
@@ -68,6 +71,8 @@ def pipe(vocab="conversation", llm=True) -> SignPipeline:
 
 
 FACE_FER_DIR = os.environ.get("THAISLM_FACE_FER", "")      # v11 face branch: expression from the face picture (models/face-model-*-v1), independent of the sign model
+if FACE_FER_DIR and Path(FACE_FER_DIR).is_dir():
+    FACE_FER_DIR = str(local_copy(Path(FACE_FER_DIR), label="face", log=logging.getLogger("sign-api").warning))
 _face = None
 _face_pool = None
 
@@ -347,6 +352,14 @@ def face_info():
     c = fb.model.cfg
     return dict(ok=True, name=fb.model.version, classes=fb.model.classes, crop=c.get("crop"), unknown=fb.model.unk, smoother=fb.sm_cfg, input=c.get("input"),
                 wants_96=bool(getattr(fb.model, "wants_96", False)), wants_pts=bool(getattr(fb, "brow", None)), providers=fb.model.sess.get_providers())
+
+
+@app.get("/health/live")
+@app.get("/health/ready")
+def health_probe():
+    """sign-api loads + warms everything inside the server's start-up (the port opens only when it is done; the gateway answers an explained
+    503 "starting" until then), so a process that answers is a ready one."""
+    return dict(ok=True, loaded=[f"{k[0]}{'+llm' if k[1] else ''}" for k in _pipes])
 
 
 @app.get("/v1/health")

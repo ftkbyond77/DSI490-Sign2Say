@@ -1,6 +1,7 @@
 // MediaPipe Holistic in the browser — the same model (holistic_landmarker.task, tasks-vision 1.0.1) the server and the training
 // data use, so a webcam frame becomes exactly the kind of landmarks the sign model was trained on.
 import { FilesetResolver, HolisticLandmarker, type HolisticLandmarkerResult } from "@mediapipe/tasks-vision";
+import { rememberedSetup, rememberSetup } from "./mpProfile";
 
 // 478-point face mesh → 68 iBUG points (must match modules/mediapipe_pose.py MESH68)
 export const MESH68 = [127, 234, 93, 132, 58, 172, 136, 150, 152, 379, 365, 397, 288, 361, 323, 454, 356,
@@ -26,17 +27,9 @@ export type Landmarkers = { lm: HolisticLandmarker; delegate: Delegate; face?: H
 // fetched the model again). The set-up that worked is remembered, so the next visit skips the attempts that fail on this machine.
 let filesetP: ReturnType<typeof FilesetResolver.forVisionTasks> | null = null;
 let modelP: Promise<Uint8Array> | null = null;
-const SETUP_KEY = "thaislm.mp.setup";
-// a failed GPU set-up is remembered for 30 minutes only (same rule as lib/detector.ts): a transient failure must not pin the page to the CPU for ever
-const SETUP_AT_KEY = "thaislm.mp.setup.at";
-const remembered = (): Delegate | null => {
-  try {
-    const v = localStorage.getItem(SETUP_KEY), at = Number(localStorage.getItem(SETUP_AT_KEY) || 0);
-    if (v && (!at || Date.now() - at > 30 * 60 * 1000)) { localStorage.removeItem(SETUP_KEY); localStorage.removeItem(SETUP_AT_KEY); return null; }
-    return v as Delegate | null;
-  } catch { return null; }
-};
-const remember = (d: Delegate) => { try { localStorage.setItem(SETUP_KEY, d); localStorage.setItem(SETUP_AT_KEY, String(Date.now())); } catch { /* storage blocked */ } };
+// the remembered set-up = lib/mpProfile.ts (same rule as lib/detector.ts): a working GPU set-up for good per browser + GPU, CPU-only 30 minutes
+const remembered = (): Delegate | null => rememberedSetup() as Delegate | null;
+const remember = (d: Delegate) => rememberSetup(d);
 
 export async function createHolistic(prefer: "GPU" | "CPU" = "GPU"): Promise<Landmarkers> {
   filesetP ??= FilesetResolver.forVisionTasks("/mediapipe/wasm");
@@ -68,8 +61,7 @@ export async function createHolistic(prefer: "GPU" | "CPU" = "GPU"): Promise<Lan
         lm.close();
       } catch { /* next option */ }
     }
-    if (last) { try { localStorage.removeItem(SETUP_KEY); } catch { /* storage blocked */ } }   // the remembered set-up failed too: retry all next time
-    remember("CPU");
+    remember("CPU");                                   // (CPU-only expires after 30 minutes → the GPU set-ups are tried again)
   }
   return { lm: await make("CPU"), delegate: "CPU" };
 }

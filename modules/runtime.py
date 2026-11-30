@@ -88,6 +88,23 @@ def gcn_matmul(model):
     return n_rw
 
 
+GCN_MM_VERSION = 1      # bump when gcn_matmul changes → the saved rewrites are ignored
+
+
+def _derived_path(path, onnx_version):
+    """Where the rewritten encoder of `path` is kept (phase 4 · opt2): next to it in a .derived/ folder, keyed by the source file's size + mtime,
+    the rewrite version and the onnx version — a new model / new code never meets an old rewrite. Only inside the model-cache volume
+    (modules/model_sync.py: a folder with .sync.json); a mounted read-only folder → None (rewrite in memory at every start, as in phase 4).
+    THAISLM_ENC_CACHE=0 = never."""
+    p = Path(path)
+    if os.environ.get("THAISLM_ENC_CACHE", "1") == "0" or not (p.parent / ".sync.json").exists() and not (p.parent.parent / ".sync.json").exists():
+        return None
+    st = p.stat()
+    import hashlib
+    k = hashlib.sha1(f"{p.name}|{st.st_size}|{st.st_mtime_ns}|gcn{GCN_MM_VERSION}|onnx{onnx_version}".encode()).hexdigest()[:12]
+    return p.parent / ".derived" / f"{p.stem}.gcnmm-{k}.onnx"
+
+
 def _fast_model(path, prov):
     """The model to hand to ONNX Runtime: on the CPU provider, the gcn_matmul-rewritten graph as bytes (when the `onnx` package is installed
     and the graph has the pattern); otherwise the file path unchanged. THAISLM_ENC_MM=0 = always the original file (rollback)."""
@@ -96,10 +113,22 @@ def _fast_model(path, prov):
         return str(path)
     try:
         import onnx
+        cached = _derived_path(path, onnx.__version__)
+        if cached is not None and cached.exists():               # opt2: the rewritten graph saved at an earlier start (same bytes as below)
+            return str(cached)
         m = onnx.load(str(path))
         if not any(n.op_type == "Einsum" for n in m.graph.node) or not gcn_matmul(m):
             return str(path)
-        return m.SerializeToString()
+        data = m.SerializeToString()
+        if cached is not None:
+            try:
+                cached.parent.mkdir(exist_ok=True)
+                tmp = cached.with_suffix(f".tmp{os.getpid()}")
+                tmp.write_bytes(data)
+                os.replace(tmp, cached)
+            except OSError:                                        # read-only model folder (a bind mount): rewrite at every start, as before
+                pass
+        return data
     except Exception as e:  # noqa: BLE001  (no onnx package, a graph >2 GB, …) → the original file, exactly as before
         print(f"onnxruntime: GCN MatMul rewrite skipped for {Path(path).name} ({e})")
         return str(path)
@@ -110,7 +139,7 @@ def ort_session(path, so, prov):
     import onnxruntime as ort
     if Path(path).name.startswith("encoder") and Path(path).suffix == ".onnx":
         src = _fast_model(path, prov)
-        if not isinstance(src, str):
+        if not isinstance(src, str) or src != str(path):          # rewritten bytes, or the saved rewrite (a file with those same bytes)
             return ort.InferenceSession(src, so, providers=prov)
     try:
         s = ort.InferenceSession(str(path), so, providers=prov)
