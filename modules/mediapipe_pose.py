@@ -143,6 +143,7 @@ def extract(video, fps=25.0, crop=None, max_side=1280, model_path=None, progress
     progress(frac) is called about every 25 processed frames (web progress bar). normalize = ExposureNorm (inference only)."""
     import cv2
     cap = cv2.VideoCapture(str(video))
+    cap.set(cv2.CAP_PROP_ORIENTATION_AUTO, 1)       # phone clips (portrait) carry "rotate 90°" as metadata: decode them upright (no-op without it)
     n_src = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
     src_fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
     if not np.isfinite(src_fps) or src_fps <= 1 or src_fps > 240:

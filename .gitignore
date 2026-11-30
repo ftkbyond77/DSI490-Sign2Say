@@ -163,3 +163,16 @@ artifacts/runs/v12-*/
 artifacts/eval/v11/
 artifacts/eval/hardcase_v11/
 models/model-v11/
+
+# ---- ThaiSLM Mobile (flutter/): build outputs and local tool state (also in flutter/.gitignore)
+flutter/build/
+flutter/.dart_tool/
+flutter/.flutter-plugins-dependencies
+flutter/android/.gradle/
+flutter/android/.kotlin/
+flutter/android/local.properties
+flutter/ios/Pods/
+flutter/ios/Flutter/ephemeral/
+*.apk
+*.aab
+*.ipa

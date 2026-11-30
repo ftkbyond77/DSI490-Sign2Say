@@ -90,6 +90,7 @@ def crops_from_video(path, raw, every_s=0.2, scale=1.22, shift_up=0.16, with96=F
     import cv2
     t, face = np.asarray(raw["t"], np.float64), np.asarray(raw["face"])
     cap = cv2.VideoCapture(str(path))
+    cap.set(cv2.CAP_PROP_ORIENTATION_AUTO, 1)       # same upright frames as mediapipe_pose.extract (phone clips: rotation metadata)
     fps = float(raw.get("src_fps", 25.0)) if raw.get("src_fps", 0) else 25.0
     W, H = cap.get(cv2.CAP_PROP_FRAME_WIDTH), cap.get(cv2.CAP_PROP_FRAME_HEIGHT)
     want, last = {}, -1e9

@@ -1,5 +1,6 @@
 # ThaiSLM web demo — `docker compose up --build`, then open http://localhost:8080 (ONE site for both directions)
-#   gateway  nginx, the only published port (8080) — / → web, /api → sign-api, /tts → tts, /t2s → reverse-api, /avatars → character files
+#   gateway  nginx, the only published port (8080) — / → web, /api → sign-api, /tts → tts, /t2s → reverse-api, /avatars → character files,
+#            /m/ → ThaiSLM Mobile's web build (flutter/: cloud-based phone app; Android / iOS builds call this same gateway)
 #            (starts with `web`; the back ends may still be loading — see the note at the gateway service)
 #   web      Next.js front end, both directions: camera + MediaPipe Holistic in the browser (sign → text / speech) and the
 #            three-vrm signing avatar (text / speech → sign); screens /, /sign, /sign/live, /text, /chat (Figma “ThaiSLM v2”)
@@ -20,6 +21,7 @@ services:
       - ./reverse_text2sign/models/avatar.vrm:/srv/avatar.vrm:ro   # the library avatar (fallback when the API lists no characters)
       - ./reverse_text2sign/vrm:/srv/vrm:ro                       # character picker: original files (until optimised)
       - reverse-avatars:/srv/avatars:ro                           # optimised copies + thumbnails written by reverse-api
+      - ${MOBILE_WEB_DIR:-./flutter/build/web}:/srv/mobile:ro      # ThaiSLM Mobile web build at /m/ (cd flutter && flutter build web --base-href /m/)
     ports:
       - "8080:80"
     # The site opens as soon as the web front end runs (seconds). It no longer waits for the back ends (sign-api / reverse-api / tts:
