@@ -95,7 +95,7 @@ browser ─ camera → MediaPipe Holistic (WASM, @mediapipe/tasks-vision 1.0.1) 
    │  POST /api/v1/translate/stream {frames, width, height, vocab, llm, speak, face_question, face_baseline}
    ▼
 gateway (nginx :8080) ──/───► web       Next.js 16 (React 19) UI
-                     ├─/api/► sign-api  FastAPI + ONNX Runtime + NumPy (stateless — `docker compose up --scale sign-api=3`)
+                     ├─/api/► sign-api  Go front door ─(Unix socket, binary tensors)─► N Python workers: FastAPI app + ONNX Runtime + NumPy
                      └─/tts/► tts       FastAPI + Speech v4 (ThonburianTTS fine-tuned, GPU; MMS-TTS Thai CPU fallback)
 sign-api → tts (internal) when speak=true · sign-api → OpenAI (optional) for the sentence layer
 ```
@@ -104,7 +104,7 @@ sign-api → tts (internal) when speak=true · sign-api → OpenAI (optional) fo
 |---|---|---|---|
 | gateway | `webapp/gateway/nginx.conf` | nginx:1.27-alpine | one origin (camera needs a secure context → localhost is fine; use HTTPS in production); resolves scaled replicas through Docker DNS |
 | web | `webapp/web` | node:22-alpine (Next.js standalone) | serves MediaPipe WASM + the `.task` model from its own origin |
-| sign-api | `webapp/api` | python:3.11-slim | mounts `./models` read-only (`THAISLM_MODELS_DIR` to use another model folder) |
+| sign-api | `webapp/api` (+ `webapp/api/go`) | python:3.11-slim + a static Go binary | mounts `./models` read-only (`THAISLM_MODELS_DIR` to use another model folder). Go front door (`SIGN_FRONT=go`, default): routing, JSON → tensors, a pool of warm Python workers (`worker.py` imports the unchanged `app.py`), supervisor + health + restart, bounded worker memory. `SIGN_FRONT=python` = the old single `uvicorn app:app` (rollback, no rebuild). State: `GET /api/v1/front` |
 | tts | `webapp/tts` | pytorch 2.7 CUDA runtime + f5-tts | `SPEECH_MODEL_DIR` (default `models/Speech-model-v4-TTS`) mounted; MMS voice + Vocos baked in; GPU reserved (CPU: `docker-compose.cpu.yml`) |
 
 API reference: `GET /api/v1/health · /api/v1/info · /api/v1/vocab`, `POST /api/v1/translate`, `POST /api/v1/translate/video`
@@ -116,6 +116,10 @@ is not exposed through the gateway by default; run `docker compose exec sign-api
 
 * sign-api is stateless and CPU-only → horizontal scaling behind the gateway (or any load balancer / Cloud Run / k8s HPA); a GPU
   node can serve the same image with `onnxruntime-gpu` and `ORT_DEVICE=cuda`.
+* Inside one container the Go front door runs `SIGN_WORKERS` Python workers (empty = auto: 1 per 6 CPUs and ≈ 3.5 GB RAM each after 4 GB
+  for the rest of the stack — a 7.5 GB laptop gets 1, a 16 GB / 12-thread machine 2). More workers = more people translating at the
+  same time (measured, 3 users: throughput +22 %, p50 3.3 → 2.3 s with 2 workers; result_reporting/go_adoption_v1.md); a crashed worker is restarted while the others keep serving.
+  Results are bit-identical to the Python-only service (`scripts/latency_opt/go_front_check.py`, `go_front_tensors.py`).
 * Pose extraction runs on the user's device, so server cost per request is small (one encoder pass per utterance + a few windows).
 * Models are a mounted volume: a new bank (new words / signers) is a file swap, no rebuild.
 

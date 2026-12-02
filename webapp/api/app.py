@@ -1,7 +1,7 @@
 """ThaiSLM sign-api — FastAPI micro-service: landmarks (or a video) → Thai words / sentence (+ speech via the tts service).
 
   POST /v1/translate         JSON {frames:[{t, pose, lh, rh, face, bs}], width, height, vocab?, llm?, speak?, face_question?, face_baseline?}
-                             (browser MediaPipe)
+                             (browser / phone MediaPipe; the phone sends it with Content-Encoding: gzip)
   POST /v1/translate/video   multipart file=<video>  (?vocab=conversation&llm=1&speak=0&face_question=0)          (server MediaPipe)
   …/stream                   the same two endpoints as NDJSON: {"stage", "p"} progress lines, then {"result": …}
   WS   /v1/live              v10 streaming: {"hw": [H, W], "vocab"?, "alphabet"?} once, then one {t, pose, lh, rh, face, bs} per camera
@@ -575,8 +575,18 @@ async def _translate_body(request: Request) -> TranslateRequest:
     """The request body → TranslateRequest with pydantic's JSON parser (one pass in Rust: ~35 ms for a 10 s, 2 MB utterance instead of
     ~100-150 ms for FastAPI's json.loads + Python-mode validation). Same fields, same validation rules, same float values; errors → 422."""
     from pydantic import ValidationError
+    body = await request.body()
+    if request.headers.get("content-encoding", "").strip().lower() == "gzip":     # mobile v2: the phone gzips its landmark JSON (lossless)
+        import zlib
+        try:
+            d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            body = d.decompress(body, 200 << 20)
+            if d.unconsumed_tail:
+                raise HTTPException(413, "body too large")
+        except (zlib.error, OSError, EOFError):
+            raise HTTPException(400, "bad gzip body")
     try:
-        return TranslateRequest.model_validate_json(await request.body())
+        return TranslateRequest.model_validate_json(body)
     except ValidationError as e:
         raise HTTPException(422, e.errors(include_url=False, include_context=False))
 

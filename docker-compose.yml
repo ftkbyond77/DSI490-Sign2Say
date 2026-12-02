@@ -68,6 +68,15 @@ services:
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4.1-mini}
       - OPENAI_TIMEOUT_S=8
       - ORT_THREADS=${ORT_THREADS:-}            # empty = auto: ONNX Runtime uses the machine's own core count (any CPU / Mac / Linux); set a number only to cap it
+      # Go front door (webapp/api/go; result_reporting/go_benchmark.pdf): routing, JSON → tensors, a pool of warm Python workers (concurrency),
+      # supervisor + health. Recognition is the same Python pipeline (bit-identical results). Rollback: SIGN_FRONT=python docker compose up
+      - SIGN_FRONT=${SIGN_FRONT:-go}
+      - SIGN_WORKERS=${SIGN_WORKERS:-}           # empty = auto: 1 per 6 CPUs, as many as (memory − SIGN_MEM_RESERVE_MB 4096) / SIGN_WORKER_MEM_MB 3500 allow
+      #                                          (7.5 GB laptop → 1; 16 GB / 12 threads → 2). A number = fixed. More workers = more users at once.
+      - SIGN_MEM_RESERVE_MB=${SIGN_MEM_RESERVE_MB:-}
+      - SIGN_WORKER_MEM_MB=${SIGN_WORKER_MEM_MB:-}
+      - SIGN_WORKER_ARENAS=${SIGN_WORKER_ARENAS:-}           # empty = 2 (MALLOC_ARENA_MAX of the workers: bounded memory); 0 = glibc default
+      - SIGN_WORKER_MAX_RSS_MB=${SIGN_WORKER_MAX_RSS_MB:-}   # empty = auto (recycle an idle worker above this, only while another serves)
     restart: unless-stopped
 
   tts:

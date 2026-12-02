@@ -2,10 +2,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 
 import '../core/theme.dart';
+import '../core/audio.dart';
+import '../core/edge.dart';
+import '../core/engine.dart' show beginGpuTrial;
 import 'capture_page.dart';
 import 'history_page.dart';
 import 'home_page.dart';
 import 'settings_page.dart';
+import 'sign_camera_page.dart';
 import 'text_sign_page.dart';
 import 'widgets.dart';
 
@@ -15,10 +19,12 @@ class Shell extends StatefulWidget {
 
   static void openCamera(BuildContext context) {
     HapticFeedback.mediumImpact();
+    Voice.instance.unlock(); // web build: the tap that opens the camera allows the live mode's speech later (iPhone Safari)
     Navigator.of(context).push(PageRouteBuilder<void>(
       transitionDuration: M.slow,
       reverseTransitionDuration: M.med,
-      pageBuilder: (_, _, _) => const CapturePage(),
+      // Android: on-device MediaPipe (live / start–stop / upload, landmarks only); elsewhere the cloud capture (the clip is uploaded)
+      pageBuilder: (_, _, _) => Edge.supported ? const SignCameraPage() : const CapturePage(),
       transitionsBuilder: (_, a, _, c) {
         final curved = CurvedAnimation(parent: a, curve: M.out);
         return FadeTransition(opacity: curved, child: ScaleTransition(scale: Tween(begin: .94, end: 1.0).animate(curved), child: c));
@@ -43,7 +49,13 @@ class _ShellState extends State<Shell> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) AppScope.read(context).refreshStatus();
+      if (!mounted) return;
+      final st = AppScope.read(context);
+      st.refreshStatus();
+      // the phone's MediaPipe loads in the background now (0.5–2 s on phones), not when the camera button is pressed (the web's preloadDetector)
+      if (Edge.supported) {
+        beginGpuTrial(st).then((_) => Edge.warm(delegate: st.settings.effectiveDelegate)).then((d) => d == null ? null : st.update((x) => x.noteDelegate(d)));
+      }
     });
   }
 

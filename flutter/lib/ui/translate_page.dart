@@ -11,17 +11,20 @@ import '../core/theme.dart';
 import 'result_view.dart';
 import 'widgets.dart';
 
-/// Upload a clip → live progress of the server's stages → the result (saved to the history, spoken if the user wants).
+/// One translation with live progress → the result (saved to the history, spoken if the user wants). Either a clip the SERVER reads
+/// ([file]: the cloud path — web build, iOS, or the "server extraction" setting) or a [job] that already yields progress + the result
+/// (Android: the phone extracts the landmarks itself, SignEngine.translateFile).
 class TranslatePage extends StatefulWidget {
-  const TranslatePage({super.key, required this.file, this.source = 'camera'});
-  final XFile file;
+  const TranslatePage({super.key, this.file, this.job, this.source = 'camera'}) : assert(file != null || job != null);
+  final XFile? file;
+  final Stream<Object> Function()? job;
   final String source;
 
   @override
   State<TranslatePage> createState() => _TranslatePageState();
 }
 
-const _steps = [
+const _cloudSteps = [
   ('upload', 'ส่งวิดีโอขึ้นเซิร์ฟเวอร์', Icons.cloud_upload_rounded),
   ('mediapipe', 'ตรวจจับมือ ใบหน้า และท่าทาง', Icons.accessibility_new_rounded),
   ('signs', 'อ่านท่ามือทีละคำ', Icons.back_hand_rounded),
@@ -29,8 +32,17 @@ const _steps = [
   ('language', 'เรียบเรียงเป็นประโยค', Icons.auto_awesome_rounded),
 ];
 
-int _stepOf(String stage) => switch (stage) {
-      'upload' || 'received' => 0,
+const _edgeSteps = [
+  ('extract', 'ตรวจจับมือ ใบหน้า และท่าทางบนเครื่อง', Icons.phone_android_rounded),
+  ('upload', 'ส่งจุด landmark ขึ้นคลาวด์ (ไม่ส่งวิดีโอ)', Icons.cloud_upload_rounded),
+  ('signs', 'อ่านท่ามือทีละคำ', Icons.back_hand_rounded),
+  ('face', 'อ่านสีหน้าและไวยากรณ์ใบหน้า', Icons.face_rounded),
+  ('language', 'เรียบเรียงเป็นประโยค', Icons.auto_awesome_rounded),
+];
+
+int _stepOf(String stage, bool edge) => switch (stage) {
+      'extract' => 0,
+      'upload' || 'received' => edge ? 1 : 0,
       'mediapipe' => 1,
       'schema' || 'tagger' || 'spotting' => 2,
       'face' => 3,
@@ -61,11 +73,12 @@ class _TranslatePageState extends State<TranslatePage> {
       _result = null;
     });
     _sub?.cancel();
-    _sub = st.api.translateVideo(widget.file, st.settings, source: widget.source).listen(
+    final job = widget.job;
+    _sub = (job != null ? job() : st.api.translateVideo(widget.file!, st.settings, source: widget.source)).listen(
       (e) {
         if (!mounted) return;
         if (e is Progress) {
-          final s = _stepOf(e.stage);
+          final s = _stepOf(e.stage, job != null);
           setState(() {
             if (s > _step) _step = s;
             _p = math.max(_p, e.p);
@@ -130,17 +143,18 @@ class _TranslatePageState extends State<TranslatePage> {
               )
             : _error != null
                 ? _ErrorView(key: const ValueKey('error'), error: _error!, onRetry: _start)
-                : _Processing(key: const ValueKey('processing'), step: _step, p: _p, since: _t0),
+                : _Processing(key: const ValueKey('processing'), step: _step, p: _p, since: _t0, edge: widget.job != null),
       ),
     );
   }
 }
 
 class _Processing extends StatelessWidget {
-  const _Processing({super.key, required this.step, required this.p, required this.since});
+  const _Processing({super.key, required this.step, required this.p, required this.since, this.edge = false});
   final int step;
   final double p;
   final DateTime since;
+  final bool edge;
 
   @override
   Widget build(BuildContext context) {
@@ -149,7 +163,9 @@ class _Processing extends StatelessWidget {
       const SizedBox(height: 24),
       Center(child: Text('กำลังแปลภาษามือ', style: head(22))),
       const SizedBox(height: 6),
-      const Center(child: Text('ประมวลผลบนคลาวด์ — โทรศัพท์ไม่ต้องทำงานหนัก', style: TextStyle(color: C.ink3))),
+      Center(
+          child: Text(edge ? 'แยกจุดบนเครื่อง แล้วให้คลาวด์อ่านคำ — ไม่ส่งวิดีโอ' : 'ประมวลผลบนคลาวด์ — โทรศัพท์ไม่ต้องทำงานหนัก',
+              style: const TextStyle(color: C.ink3))),
       const SizedBox(height: 22),
       ClipRRect(
         borderRadius: BorderRadius.circular(99),
@@ -161,19 +177,20 @@ class _Processing extends StatelessWidget {
         ),
       ),
       const SizedBox(height: 22),
-      for (var i = 0; i < _steps.length; i++) _StepRow(i: i, state: i < step ? 2 : i == step ? 1 : 0),
+      for (var i = 0; i < 5; i++) _StepRow(step: (edge ? _edgeSteps : _cloudSteps)[i], i: i, state: i < step ? 2 : i == step ? 1 : 0),
     ]);
   }
 }
 
 class _StepRow extends StatelessWidget {
-  const _StepRow({required this.i, required this.state});
+  const _StepRow({required this.step, required this.i, required this.state});
+  final (String, String, IconData) step;
   final int i;
   final int state; // 0 waiting · 1 running · 2 done
 
   @override
   Widget build(BuildContext context) {
-    final (_, label, icon) = _steps[i];
+    final (_, label, icon) = step;
     return Entrance(
       index: i,
       child: AnimatedContainer(

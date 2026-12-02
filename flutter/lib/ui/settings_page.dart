@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 
 import '../core/api.dart';
 import '../core/config.dart';
+import '../core/edge.dart';
+import '../core/engine.dart';
 import '../core/theme.dart';
 import 'widgets.dart';
 
@@ -159,8 +161,50 @@ class _SettingsPageState extends State<SettingsPage> {
             _Switch('นับถอยหลัง 3 วินาทีก่อนบันทึก', null, s.countdown, (v) => st.update((x) => x.countdown = v)),
           ]),
         ),
+        if (Edge.supported)
+          Entrance(
+            index: 4,
+            child: _Section(title: 'โหมดสด และการประมวลผลบนเครื่อง', children: [
+              const _Label('จบประโยคเมื่อลดมือลง', 'คนที่ทำท่าทีละคำช้า ๆ ควรเลือกนานขึ้น'),
+              SegmentedButton<int>(
+                segments: const [
+                  ButtonSegment(value: 900, label: Text('0.9 วิ')),
+                  ButtonSegment(value: 1500, label: Text('1.5 วิ')),
+                  ButtonSegment(value: 2500, label: Text('2.5 วิ')),
+                ],
+                selected: {s.endMs},
+                showSelectedIcon: false,
+                onSelectionChanged: (v) => st.update((x) => x.endMs = v.first),
+              ),
+              _Switch('แสดงคำระหว่างทำท่า', 'คำที่อ่านได้ขึ้นทันทีขณะยังทำท่าอยู่ (โหมดสด)', s.liveWords, (v) => st.update((x) => x.liveWords = v)),
+              _Switch('ส่งคำขอล่วงหน้า', 'ส่งทันทีที่ลดมือ — ผลเหมือนเดิม แต่ได้เร็วขึ้น', s.earlyRequest, (v) => st.update((x) => x.earlyRequest = v)),
+              const SizedBox(height: 8),
+              const _Label('MediaPipe บนเครื่อง', 'อัตโนมัติ = ใช้ GPU เมื่อใช้งานได้ ไม่เช่นนั้นใช้ CPU'),
+              SegmentedButton<String>(
+                segments: const [
+                  ButtonSegment(value: 'auto', label: Text('อัตโนมัติ')),
+                  ButtonSegment(value: 'gpu', label: Text('GPU')),
+                  ButtonSegment(value: 'cpu', label: Text('CPU')),
+                ],
+                selected: {s.edgeDelegate},
+                showSelectedIcon: false,
+                onSelectionChanged: (v) => st.update((x) => x                          // choosing again = try the GPU again (clears the crash guard's memory)
+                  ..edgeDelegate = v.first
+                  ..gpuFailedAt = 0
+                  ..gpuTrialAt = 0),
+              ),
+              _Switch('วิดีโอจากคลัง: ให้เซิร์ฟเวอร์แยกจุดเสมอ',
+                  s.edgeMsPerFrame > 0
+                      ? 'เครื่องนี้อ่านได้ ${s.edgeMsPerFrame.round()} ms/เฟรม — ${s.edgeMsPerFrame <= SignEngine.serverMsPerFrame ? 'ปกติอ่านบนเครื่อง (เร็วกว่า)' : 'ช้ากว่าเซิร์ฟเวอร์: แอปส่งวิดีโอให้เซิร์ฟเวอร์อ่านเอง'}'
+                      : 'ปิดไว้ = อ่านบนเครื่องเมื่อเครื่องเร็วพอ (วัดให้อัตโนมัติ)',
+                  s.uploadOnServer,
+                  (v) => st.update((x) => x.uploadOnServer = v)),
+            ]),
+          ),
         const SizedBox(height: 8),
-        const Center(child: Text('ThaiSLM Mobile · ประมวลผลบนคลาวด์ ไม่เก็บวิดีโอไว้ในแอป', style: TextStyle(color: C.ink4, fontSize: 12))),
+        Center(
+            child: Text(Edge.supported ? 'ThaiSLM Mobile · แยกจุดบนเครื่อง ส่งเฉพาะจุด landmark ไม่ส่งวิดีโอ' : 'ThaiSLM Mobile · ประมวลผลบนคลาวด์ ไม่เก็บวิดีโอไว้ในแอป',
+                style: const TextStyle(color: C.ink4, fontSize: 12))),
       ]),
     );
   }

@@ -994,3 +994,88 @@ X. Phase 4 opt2 — production start-up, model lifecycle, browser initialisation
  OUR IDEA X-b · Self-populating, verified model cache: one compose volume + a 150-line module gives the start-up speed of "bake the model into the
      image" while keeping the mounted folder as the single source of truth (one-variable rollback, no image rebuild for a new model, works
      unchanged on Linux / macOS / Windows hosts).
+
+==========================================================================================================================================================
+Y. Phase 4 mobile — Hybrid edge–cloud Mobile v2 (prompt/phase4-mobile/m-prompt1.md, 2026-12-01; result_reporting/flutter/flutter_dev2.md)
+==========================================================================================================================================================
+  (Verified = [verify]: written from memory / documentation knowledge on 2026-12-01, not re-checked online — check before submission.)
+
+[Y1] Kang, Hauswald, Gao, Rovinski, Mudge, Mars, Tang · Neurosurgeon: Collaborative Intelligence Between the Cloud and Mobile Edge · ASPLOS 2017
+     ; Teerapittayanon, McDanel, Kung · Distributed Deep Neural Networks over the Cloud, the Edge and End Devices · ICDCS 2017
+     ; Li, Zhou, Chen · Edge AI: On-Demand Accelerating Deep Neural Network Inference via Edge Computing (Edgent) · IEEE Trans. Wireless Comm. 2020
+     Where in OUR project : flutter/android/.../edge/ (phone: camera + MediaPipe), webapp/api (cloud: sign / face / language / TTS unchanged)
+     How we use it       : the partition point is chosen where the data shrinks most and no model decision moves: after the landmark extractor
+                           (a 720p frame → 446 numbers), before every network that decides a word. Unlike Neurosurgeon we do not split one DNN by
+                           layer latency; the split is between two existing systems (extractor | recogniser), so accuracy is preserved where the
+                           extractor is reproduced exactly (measured in result_reporting/flutter/flutter_dev2.md).
+     Status              : ADAPTED
+     Verified            : [verify]
+
+[Y2] Lugaresi et al. · MediaPipe: A Framework for Building Perception Pipelines · arXiv:1906.08172 (2019)
+     ; Bazarevsky et al. · BlazePose: On-device Real-time Body Pose Tracking · arXiv:2006.10204 (2020)
+     ; Zhang et al. · MediaPipe Hands: On-device Real-time Hand Tracking · arXiv:2006.10214 (2020)
+     ; Kartynnik et al. · Real-time Facial Surface Geometry from Monocular Video on Mobile GPUs · arXiv:1907.06724 (2019)
+     ; Grishchenko et al. · Blendshapes GHUM: Real-time Monocular Facial Blendshape Prediction · arXiv:2309.05782 (2023)
+     Where in OUR project : edge/Extractor.kt (Android HolisticLandmarker + HandLandmarker, tasks-vision 1.0.0), the same .task files as the web
+                           (webapp/web/public/models, bundled as app assets from that one folder)
+     How we use it       : the phone runs the same holistic graph the browser and the server run (pose 33, hands 21+21, face 478 → 68, 52
+                           blendshapes; same confidence options; VIDEO mode). Found: the Android sync API throws "Packet is empty" where the JS API
+                           returns an empty result → mapped to the same empty frame (test1: 478/786 empty frames, identical to the server); the
+                           full-GPU graph fails on the blendshape subgraph → the web's GPU+CPU fallback ported.
+     Status              : USED
+     Verified            : [verify]
+
+[Y3] Moryossef, Tsochantaridis, Aharoni, Ebling, Narayanan · Real-Time Sign Language Detection using Human Pose Estimation · ECCV Workshops (SLRTP) 2020
+     ; Google / Kaggle · Isolated Sign Language Recognition (2023): MediaPipe Holistic landmarks extracted on the device as the model input
+     ; Selvaraj, NC, Lal, Khapra, Kumar · OpenHands: Making Sign Language Recognition Accessible with Pose-based Pretrained Models · ACL 2022
+     Where in OUR project : flutter/lib/core/engine.dart (live mode), flutter/lib/core/rules.dart (hands-up / hands-down cut)
+     How we use it       : pose-based signing detection on the device decides when an utterance starts / ends; only landmarks travel. We keep the
+                           project's own live rules (real raised hand 250 ms → start; hands down for the end wait → end; model-shipped pre-roll /
+                           tail / wrist grace / cap cut) instead of a learned detector, ported 1:1 from the web and unit-tested.
+     Status              : ADAPTED
+     Verified            : [verify]
+
+[Y4] Lee et al. · On-Device Neural Net Inference with Mobile GPUs · arXiv:1907.01989 (2019) ; ONNX Runtime Mobile / XNNPACK / NNAPI execution
+     providers (onnxruntime.ai/docs/execution-providers) ; Android NNAPI documentation (graph partitioning, CPU fallback)
+     Where in OUR project : edge/Extractor.kt delegate choice (auto: GPU → GPU+CPU → CPU, each tested on one frame first); Settings → MediaPipe บนเครื่อง
+     How we use it       : GPU is not assumed faster: on the x86_64 emulator both GPU set-ups fail their test frame and the CPU is used; real phones try
+                           the GPU first (as the web does). The sign / face networks stay on the server (no evidence yet that moving them helps).
+     Status              : USED (delegates) / NOT USED (on-device sign inference — future work)
+     Verified            : [verify]
+
+[Y5] IETF · RFC 1952 (GZIP file format) ; RFC 9110 §8.4 Content-Encoding
+     Where in OUR project : flutter/lib/core/platform/gz_io.dart (client), webapp/api/go/main.go readBody + webapp/api/app.py _translate_body (server)
+     How we use it       : the landmark request is the web's exact JSON (r4 rounding, same digits) gzip-compressed — lossless, recognition reads the same
+                           numbers; 2.0–2.4× smaller bodies (the base64 face crops dominate and hardly compress). Backward compatible: a body without
+                           the header is read as before (Go test TestReadBodyGzip).
+     Status              : USED
+     Verified            : [verify]
+
+[Y6] Liu, Spence, Kitamura et al. · Low-Latency Sequence-to-Sequence Speech Recognition and Translation by Partial Hypothesis Selection · Interspeech 2020
+     ; Macháček, Dabre, Bojar · Turning Whisper into Real-Time Transcription System (local agreement) · IJCNLP-AACL 2023 (demo)
+     Where in OUR project : WS /v1/live (unchanged server), flutter/lib/core/api.dart LiveSocket, sign_camera_page.dart (partial = faded, confirmed = solid)
+     How we use it       : provisional vs committed words: the phone shows the stream's partial words faded and its confirmed words solid, but only the
+                           end-of-sentence result (the same request as the web) is spoken — never a provisional word, never twice.
+     Status              : ADAPTED
+     Verified            : [verify]
+
+[Y7] Satyanarayanan · The Emergence of Edge Computing · IEEE Computer 50(1), 2017 ; Shi, Cao, Zhang, Li, Xu · Edge Computing: Vision and
+     Challenges · IEEE Internet of Things Journal 3(5), 2016
+     Where in OUR project : the architecture choice and the report's motivation (server MediaPipe = ~80 % of the old mobile time, a shared resource)
+     How we use it       : per-frame vision work moves to the device, so it no longer scales with users × frames on the server, and the uplink carries
+                           landmarks instead of video.
+     Status              : USED (motivation)
+     Verified            : [verify]
+
+ OUR IDEA Y-a · Per-mode reference parity. Each phone mode reproduces the extractor of the path it replaces, so "same quality" is testable per mode:
+     camera modes (live, start–stop) = the web worker (no hand recovery, hand fill with its pauses); upload = the server's video reading (hand
+     recovery ON, fill on every frame, ≤ 25 fps on frame timestamps, longest side ≤ 1280, a face crop every 0.2 s). The same clips go through both and
+     are compared at landmark level (presence, px error) and at word level.
+ OUR IDEA Y-b · Extraction overlapped with capture. In start–stop and live the phone extracts while the person signs, so after Stop / hands-down only the
+     request remains: time-to-text no longer depends on the extraction speed, as long as the phone keeps its frame rate (Y-c).
+ OUR IDEA Y-c · An accuracy-vs-frame-rate curve as a device-capability gate. The server's landmarks thinned (the server's own sampling rule) to
+     effective 30 / 15 / 10 fps through the unchanged server: 30 fps = WER 0.367 (= the old path), ~15 fps 0.317–0.333 but words change on 3–4 of 19
+     clips, ~10 fps 0.400 with 6 of 19 changed → the app warns below 15 fps instead of silently sending a stream the model reads worse.
+ OUR IDEA Y-d · Measured-speed routing for uploaded videos. The phone keeps a smoothed ms/frame of its own MediaPipe; a gallery video is read on the phone
+     when it is at most ~80 ms/frame (the server's own reading of the test clips: 52–66 ms/frame plus the video upload), otherwise the server reads it
+     (the old path): a slow phone is never slower than before, a fast phone frees the server.

@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../core/edge.dart';
 import '../core/models.dart';
 import '../core/theme.dart';
 import 'history_page.dart';
@@ -136,7 +137,8 @@ class _HeroCardState extends State<_HeroCard> with SingleTickerProviderStateMixi
                 const Spacer(),
                 Text('แปลภาษามือ', style: head(28, c: Colors.white)),
                 const SizedBox(height: 4),
-                const Text('ถ่ายหนึ่งประโยค แล้วรอผลจากคลาวด์', style: TextStyle(color: Colors.white70, fontSize: 14.5)),
+                Text(Edge.supported ? 'ยกมือทำท่าได้เลย — แปลสด หรือกดเริ่ม–หยุด' : 'ถ่ายหนึ่งประโยค แล้วรอผลจากคลาวด์',
+                    style: const TextStyle(color: Colors.white70, fontSize: 14.5)),
                 const SizedBox(height: 14),
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),

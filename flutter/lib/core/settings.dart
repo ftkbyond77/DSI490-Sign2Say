@@ -9,6 +9,30 @@ import 'models.dart';
 
 /// The user's options (the web's Settings sheet, same meanings and defaults) — kept on the device.
 class AppSettings {
+  /// The delegate actually asked of the phone: "auto" skips the (slow, failing) GPU test for 30 days after it failed here — the web's
+  /// remembered hardware profile (webapp/web/lib/mpProfile.ts) for the phone.
+  String get effectiveDelegate =>
+      edgeDelegate == 'auto' && gpuFailedAt > 0 && DateTime.now().millisecondsSinceEpoch - gpuFailedAt < 30 * 86400000 ? 'cpu' : edgeDelegate;
+
+  /// Record the delegate "auto" ended with (CPU = the GPU test failed).
+  void noteDelegate(String got) {
+    if (edgeDelegate != 'auto' || got.isEmpty) return;
+    final cpu = got.startsWith('CPU');
+    gpuFailedAt = cpu && effectiveDelegate == 'auto' ? DateTime.now().millisecondsSinceEpoch : (cpu ? gpuFailedAt : 0);
+    if (cpu) gpuTrialAt = 0;                       // nothing on the GPU: no trial to confirm
+  }
+
+  /// Crash guard for the GPU (Android app and the browser build alike): set just before MediaPipe is started on the GPU, cleared once a
+  /// few frames ran. Still set at the next start = the app / page was killed meanwhile (out of memory: iPhone Safari reloaded the page,
+  /// 2026-12-03) → the GPU is skipped for 30 days instead of crashing in a loop. Settings → MediaPipe "GPU" overrides it.
+  bool get gpuTrialPending => gpuTrialAt > 0;
+  void recoverFromCrashedTrial() {
+    if (gpuTrialAt > 0) {
+      gpuFailedAt = gpuTrialAt;
+      gpuTrialAt = 0;
+    }
+  }
+
   AppSettings({
     required this.serverUrl,
     this.voice = 'male',
@@ -21,6 +45,16 @@ class AppSettings {
     this.frontCamera = true,
     this.maxSeconds = 12,
     this.countdown = true,
+    this.endMs = 1500,
+    this.liveWords = true,
+    this.earlyRequest = true,
+    this.edgeDelegate = 'auto',
+    this.edgeMaxFps = 0,
+    this.uploadOnServer = false,
+    this.cameraMode = 'live',
+    this.edgeMsPerFrame = 0,
+    this.gpuFailedAt = 0,
+    this.gpuTrialAt = 0,
   });
 
   String serverUrl;
@@ -34,10 +68,23 @@ class AppSettings {
   bool frontCamera; // which camera opens first
   int maxSeconds; // recording limit
   bool countdown; // 3-2-1 before recording
+  // mobile v2 (on-device MediaPipe; the web's live engine)
+  int endMs; // live: hands down this long → the sentence is complete (web: 900 / 1500 / 2500)
+  bool liveWords; // live: words appear while signing (WS /v1/live)
+  bool earlyRequest; // live: the same request is sent as soon as its frames are known (same answer, sooner)
+  String edgeDelegate; // auto | gpu | cpu — where MediaPipe runs on the phone (auto: GPU when it works, else CPU)
+  int edgeMaxFps; // 0 = as fast as the phone reads (the web's behaviour); else a cap (experiments)
+  bool uploadOnServer; // upload: let the server read the video (the old path) instead of the phone
+  String cameraMode; // live | manual — the camera screen opens in this mode
+  int gpuTrialAt; // see recoverFromCrashedTrial
+  int gpuFailedAt; // ms since epoch when "auto" found no working GPU set-up on this phone (0 = never): auto skips the GPU test for 30 days
+  double edgeMsPerFrame; // this phone's measured MediaPipe time per frame (smoothed; 0 = not measured yet) — upload routing
 
   Map<String, Object> toJson() => {
         'serverUrl': serverUrl, 'voice': voice, 'minP': minP, 'autoSpeak': autoSpeak, 'vocab': vocab, 'llm': llm, 'alphabet': alphabet,
         'faceQuestion': faceQuestion, 'frontCamera': frontCamera, 'maxSeconds': maxSeconds, 'countdown': countdown,
+        'endMs': endMs, 'liveWords': liveWords, 'earlyRequest': earlyRequest, 'edgeDelegate': edgeDelegate, 'edgeMaxFps': edgeMaxFps,
+        'uploadOnServer': uploadOnServer, 'cameraMode': cameraMode, 'edgeMsPerFrame': edgeMsPerFrame, 'gpuFailedAt': gpuFailedAt, 'gpuTrialAt': gpuTrialAt,
       };
 
   static AppSettings fromJson(Map<String, dynamic> j) {
@@ -61,6 +108,16 @@ class AppSettings {
       frontCamera: pick<bool>('frontCamera', d.frontCamera),
       maxSeconds: (j['maxSeconds'] is int) ? (j['maxSeconds'] as int).clamp(3, AppConfig.maxClipSeconds) : d.maxSeconds,
       countdown: pick<bool>('countdown', d.countdown),
+      endMs: pick<int>('endMs', d.endMs, [900, 1500, 2500]),
+      liveWords: pick<bool>('liveWords', d.liveWords),
+      earlyRequest: pick<bool>('earlyRequest', d.earlyRequest),
+      edgeDelegate: pick<String>('edgeDelegate', d.edgeDelegate, ['auto', 'gpu', 'cpu']),
+      edgeMaxFps: pick<int>('edgeMaxFps', d.edgeMaxFps, [0, 10, 15, 20, 25, 30]),
+      uploadOnServer: pick<bool>('uploadOnServer', d.uploadOnServer),
+      cameraMode: pick<String>('cameraMode', d.cameraMode, ['live', 'manual']),
+      edgeMsPerFrame: j['edgeMsPerFrame'] is num ? (j['edgeMsPerFrame'] as num).toDouble() : 0,
+      gpuFailedAt: j['gpuFailedAt'] is int ? j['gpuFailedAt'] as int : 0,
+      gpuTrialAt: j['gpuTrialAt'] is int ? j['gpuTrialAt'] as int : 0,
     );
   }
 }
@@ -94,6 +151,12 @@ class AppState extends ChangeNotifier {
     } catch (_) {
       s = AppSettings(serverUrl: AppConfig.defaultServer());
     }
+    if (s.gpuTrialPending) {                       // the last GPU start never confirmed: it was killed → CPU from now on (30 days)
+      s.recoverFromCrashedTrial();
+      try {
+        await p?.setString(_kSettings, jsonEncode(s.toJson()));
+      } catch (_) {}
+    }
     final st = AppState._(p, s);
     try {
       final h = p?.getString(_kHistory);
@@ -105,6 +168,13 @@ class AppState extends ChangeNotifier {
       }
     } catch (_) {}
     return st;
+  }
+
+  /// Saves at once and waits (the crash guard must be on disk before MediaPipe starts on the GPU).
+  Future<void> saveNow() async {
+    try {
+      await _prefs?.setString(_kSettings, jsonEncode(settings.toJson()));
+    } catch (_) {}
   }
 
   void update(void Function(AppSettings s) change) {
