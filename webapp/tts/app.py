@@ -48,6 +48,12 @@ SPEECH_NFE = int(os.environ.get("SPEECH_NFE", "0"))                    # 0 = the
 SPEECH_SWAY = os.environ.get("SPEECH_SWAY", "")                        # "" = the model default (config.json default_sway: -1 since phase 4; 0 = the old setting)
 SPEECH_CFG_UNTIL = os.environ.get("SPEECH_CFG_UNTIL", "")              # "" = guidance on every step; e.g. 0.5 = skip the unconditional pass for t >= 0.5 (~-17 %, emotion strength not verified)
 USE_MIX = os.environ.get("SPEECH_MIX", "1") != "0"                  # 1 (default): per-emotion method of policy.json (emotional reference / PSOLA); 0: plain v4
+# latency opt3: torch.compile (inductor) of the DiT, built in the background AFTER ready and swapped in when warm — the same model, steps and
+# settings, ~-26 % per sentence on the RTX 2050 (fused elementwise kernels). Needs a C compiler (gcc in the image) for Triton; compiled kernels
+# are cached on the model-cache volume (first build ~150 s, later starts ~30 s, both in the background). 0 = eager only (the old behaviour).
+SPEECH_COMPILE = os.environ.get("SPEECH_COMPILE", "1") != "0"
+if SPEECH_COMPILE and os.environ.get("MODEL_CACHE") and "TORCHINDUCTOR_CACHE_DIR" not in os.environ:
+    os.environ["TORCHINDUCTOR_CACHE_DIR"] = os.path.join(os.environ["MODEL_CACHE"], "inductor-tts")
 EMOTIONS = ["neutral", "happy", "sad", "angry", "fear", "disgust", "surprise"]
 V3_VOICES = {"male": "masculine_1", "female": "feminine_1"}      # a v3 model folder has no "male"/"female" profile
 _E = {}
@@ -87,6 +93,7 @@ def engine():
                 log.info("speech sampler: nfe=%s sway=%s epss=%s cfg_until=%s lean_import=%s", e.nfe, e.sway, getattr(e, "epss", True),
                          getattr(e, "cfg_until", 1.0), getattr(getattr(e, "_f5", None), "lean", False))
                 _step("warming")
+                rec = _record_calls(e) if SPEECH_COMPILE and dev == "cuda" else None
                 mix = _load_mix(e)
                 plain_ok = True
                 if mix is None or os.environ.get("SPEECH_WARM_PLAIN") == "1":   # plain v4 answers the requests → warm it with the real settings
@@ -100,6 +107,8 @@ def engine():
                         plain_ok = False
                 # opt2: with the mix loaded every male / female request goes through it (seeded), so phase 4's plain-voice warm-up (three more
                 # sentences before the mix, ~3 s) warmed a path production does not use; the mix warm-up covers the GPU kernels.
+                if rec is not None:
+                    _E["calls"] = rec()                              # stop recording: the warm-up's real DiT inputs, for _compile_later
                 if plain_ok or mix is not None:
                     _E["e"], _E["mix"] = e, mix
                 else:
@@ -130,6 +139,69 @@ def _load_mix(e):
     except Exception:                                               # noqa: BLE001
         log.exception("speech mix not available — plain v4")
         return None
+
+
+def _record_calls(e, keep=4):
+    """latency opt3: watch the DiT during the start-up warm-up and keep copies of a few of its real inputs (different lengths / guidance
+    flags). _compile_later replays them through the compiled DiT in the background, so compiling never runs inside a user's request.
+    Returns stop() → the recorded [(kwargs), …]."""
+    import torch
+    calls, seen = [], set()
+
+    def hook(_mod, args, kwargs):
+        if args or len(calls) >= keep:
+            return
+        x = kwargs.get("x")
+        key = (tuple(x.shape) if torch.is_tensor(x) else None,) + tuple(sorted((k, v) for k, v in kwargs.items() if isinstance(v, bool)))
+        if key in seen:
+            return
+        seen.add(key)
+        calls.append({k: (v.detach().clone() if torch.is_tensor(v) else v) for k, v in kwargs.items()})
+
+    h = e.model.transformer.register_forward_pre_hook(hook, with_kwargs=True)
+
+    def stop():
+        h.remove()
+        return calls
+    return stop
+
+
+def _compile_later(e, calls):
+    """latency opt3: build torch.compile(DiT) next to the running eager model (no lock: the DiT's text cache is per thread and its weights are
+    only read here), check it against eager on a recorded input, then swap it in between two requests. Anything unexpected → eager stays.
+    After the swap a call the warm-up did not cover runs eager instead of recompiling (no multi-second stall inside a request)."""
+    import shutil
+    import torch
+    if not calls or e.dev != "cuda" or not (shutil.which("gcc") or shutil.which("cc")):
+        log.warning("speech compile skipped (calls=%d dev=%s compiler=%s) — eager DiT", len(calls or []), e.dev, bool(shutil.which("gcc") or shutil.which("cc")))
+        return
+    t0 = time.time()
+    try:
+        tr = e.model.transformer
+        comp = torch.compile(tr, dynamic=True)
+        with torch.inference_mode():
+            for _ in range(2):                                      # 1st pass compiles (or loads the cache), 2nd proves no recompilation is left
+                for k in calls:                                     # each input twice: the first step of a sentence (text cache empty) and the later ones (cached)
+                    tr.clear_cache(); comp(**k); comp(**k)
+            k = max(calls, key=lambda c: c["x"].shape[1])
+            tr.clear_cache(); a = tr(**k).float()
+            tr.clear_cache(); b = comp(**k).float()
+            tr.clear_cache()
+        torch.cuda.synchronize()
+        rel = float((a - b).norm() / a.norm().clamp_min(1e-6))
+        if not torch.isfinite(b).all() or rel > 0.05:                # fp16 kernel-order noise is ~1e-3; anything larger = a broken build
+            log.warning("speech compile rejected (rel diff %.4f) — eager DiT", rel)
+            return
+        with _LOCK:                                                 # between two requests
+            e.model.transformer = comp
+            torch.compiler.set_stance("eager_on_recompile")
+        log.warning("speech DiT compiled in %.1f s (rel diff vs eager %.5f, %d warm-up inputs) — swapped in", time.time() - t0, rel, len(calls))
+    except Exception:                                               # noqa: BLE001  (no Triton / compiler error / OOM: keep the eager DiT)
+        log.exception("speech compile failed after %.1f s — eager DiT", time.time() - t0)
+        try:
+            torch.cuda.empty_cache()
+        except Exception:                                           # noqa: BLE001
+            pass
 
 
 def _precache_refs(e):
@@ -240,6 +312,8 @@ def _boot():
             _mms()
         _step("ready")
         _READY.set()
+        if e is not None and _E.get("calls"):
+            threading.Thread(target=_compile_later, args=(e, _E.pop("calls")), name="tts-compile", daemon=True).start()
         if e is not None and os.environ.get("SPEECH_MMS_PRELOAD", "1") != "0":
             time.sleep(float(os.environ.get("SPEECH_MMS_DELAY_S", "20")))      # after the other services' start-up, not during it
             _mms()

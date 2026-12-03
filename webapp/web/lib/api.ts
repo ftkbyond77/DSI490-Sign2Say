@@ -110,14 +110,22 @@ async function readStream(r: Response, onProgress: OnProgress): Promise<Translat
   }
 }
 
-export async function translateFramesStream(frames: LmFrame[], width: number, height: number, o: Options, onProgress: OnProgress,
-  faceBaseline?: number[] | null, signal?: AbortSignal, capturePerf?: { mode: "default" | "nofx"; fps?: number; face_every?: number },
-  faceCrops?: FaceCrop[]): Promise<TranslateResult> {
+type CapturePerf = { mode: "default" | "nofx"; fps?: number; face_every?: number };
+
+/** The body of /v1/translate(/stream) — one builder, so a request sent early can be checked against the one the screen would send now. */
+export function translateBody(frames: LmFrame[], width: number, height: number, o: Options, faceBaseline?: number[] | null, capturePerf?: CapturePerf,
+  faceCrops?: FaceCrop[]) {
   const t0 = frames.length ? frames[0].t : 0;
-  const body = { frames: frames.map((f) => ({ ...f, t: f.t - t0 })), width, height, vocab: o.vocab, llm: o.llm, speak: o.speak !== "off",
+  return { frames: frames.map((f) => ({ ...f, t: f.t - t0 })), width, height, vocab: o.vocab, llm: o.llm, speak: o.speak !== "off",
     speak_min_p: o.minP ?? 0.8, voice: o.voice ?? "male", face_question: o.faceQuestion, face_baseline: faceBaseline ?? null, user_bank: userBank(), alphabet: o.alphabet,
     ...(faceCrops?.length ? { face_crops: faceCrops } : {}),
     ...(capturePerf ? { perf_mode: capturePerf.mode, client_fps: capturePerf.fps, face_every: capturePerf.face_every } : {}) };
+}
+
+export async function translateFramesStream(frames: LmFrame[], width: number, height: number, o: Options, onProgress: OnProgress,
+  faceBaseline?: number[] | null, signal?: AbortSignal, capturePerf?: CapturePerf,
+  faceCrops?: FaceCrop[]): Promise<TranslateResult> {
+  const body = translateBody(frames, width, height, o, faceBaseline, capturePerf, faceCrops);
   onProgress({ stage: "upload", p: 0.01 });
   return readStream(await fetch("/api/v1/translate/stream", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal }), onProgress);
 }

@@ -93,6 +93,8 @@ services:
       - SPEECH_NFE=${SPEECH_NFE:-0}
       - SPEECH_SWAY=${SPEECH_SWAY:-}
       - SPEECH_CFG_UNTIL=${SPEECH_CFG_UNTIL:-}
+      # latency opt3: compiled DiT swapped in after ready (~-26 % per sentence, same output quality); rollback: SPEECH_COMPILE=0 docker compose up
+      - SPEECH_COMPILE=${SPEECH_COMPILE:-1}
     deploy:
       resources:
         reservations:
