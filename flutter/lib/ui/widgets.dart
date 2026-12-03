@@ -142,7 +142,7 @@ class SoftCard extends StatelessWidget {
       );
 }
 
-/// The ThaiSLM mark: a tilted teal tile with a waving hand.
+/// The product mark (logo/resolution_logo1.png → assets/logo.png) on a tilted light tile.
 class LogoMark extends StatelessWidget {
   const LogoMark({super.key, this.size = 44, this.light = false});
   final double size;
@@ -155,11 +155,12 @@ class LogoMark extends StatelessWidget {
           width: size,
           height: size,
           decoration: BoxDecoration(
-            color: light ? C.teal50 : C.teal600,
+            color: Colors.white,
             borderRadius: BorderRadius.circular(size * 0.32),
             boxShadow: light ? null : [BoxShadow(color: C.teal800.withValues(alpha: .35), blurRadius: 16, offset: const Offset(0, 6))],
           ),
-          child: Icon(Icons.waving_hand_rounded, color: light ? C.teal600 : Colors.white, size: size * 0.52),
+          padding: EdgeInsets.all(size * 0.12),
+          child: Image.asset('assets/logo.png', filterQuality: FilterQuality.medium),
         ),
       );
 }

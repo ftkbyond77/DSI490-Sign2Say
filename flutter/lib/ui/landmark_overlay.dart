@@ -42,6 +42,11 @@ const faceLook = {
   'unknown': 'ยังอ่านสีหน้าไม่ชัด',
 };
 
+/// The face model's class names (shown next to the look: "ยิ้ม · Happy") — webapp/web/lib/holistic.ts EMO_CLASS.
+const faceClassName = {
+  'neutral': 'Neutral', 'happy': 'Happy', 'sad': 'Sad', 'angry': 'Angry', 'surprise': 'Surprise', 'fear': 'Fear', 'disgust': 'Disgust', 'unknown': 'Unknown',
+};
+
 class _Painter extends CustomPainter {
   _Painter(this.f, this.active, this.expression, this.confidence, this.mirrored);
   final LmFrame? f;
@@ -111,7 +116,7 @@ class _Painter extends CustomPainter {
       final e = expression;
       if (e != null) {
         final look = faceLook[e] ?? e;
-        final text = 'สีหน้า · $look${e != 'unknown' && confidence > 0.15 ? ' ${(confidence * 100).round()}%' : ''}';
+        final text = 'สีหน้า · $look · ${faceClassName[e] ?? e}${e != 'unknown' && confidence > 0.15 ? ' ${(confidence * 100).round()}%' : ''}';
         _pill(canvas, text, bx + bw, by - 6 * s, active ? _faceOn : const Color(0xEB0D9488), 13 * s, w);
       }
     }

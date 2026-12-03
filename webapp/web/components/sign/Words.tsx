@@ -56,9 +56,10 @@ export default function Words({ r, onTeal = false, hint = false, vocab = [], min
   );
 }
 
-/** Non-manual cues the server read from the face (shown under a result). */
-export function cues(r: TranslateResult) {
+/** Non-manual cues the server read from the face (shown under a result). `withEmotion` = false when the card shows the face class itself (FaceClass). */
+export function cues(r: TranslateResult, withEmotion = true) {
   return [r.face?.question_yesno && (r.face?.question_furrow ? "คำถาม ไหม (ขมวดคิ้ว)" : "คำถาม (คิ้วยก)"), r.face?.negation && "ปฏิเสธ (ส่ายหัว)",
-    r.face?.affirmation && "ยืนยัน (พยักหน้า)", r.face?.emotion && r.face.emotion !== "neutral" && `อารมณ์: ${r.face.emotion_th}`, ferCue(r.face_fer)].filter(Boolean) as string[];
+    r.face?.affirmation && "ยืนยัน (พยักหน้า)", withEmotion && r.face?.emotion && r.face.emotion !== "neutral" && `อารมณ์: ${r.face.emotion_th}`,
+    withEmotion && ferCue(r.face_fer)].filter(Boolean) as string[];
 }
 

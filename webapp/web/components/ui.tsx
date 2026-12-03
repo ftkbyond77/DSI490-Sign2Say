@@ -9,10 +9,11 @@ export function Ic({ n, s = 20, className }: { n: string; s?: number; className?
 }
 
 export function Logo({ variant = "default", href = "/" }: { variant?: "default" | "on-teal" | "glass"; href?: string }) {
-  const icon = variant === "on-teal" ? "hand-teal" : variant === "glass" ? "hand-white-22" : "logo-hand";
+  // the product mark (logo/resolution_logo1.png → public/brand) on a light tile, the same on every background
+  const s = variant === "default" ? 34 : 31;
   return (
     <Link href={href} className={`logo ${variant}`} aria-label="Sign2Say — หน้าแรก">
-      <span className="mark"><Ic n={icon} s={variant === "default" ? 24 : 22} /></span>
+      <span className="mark"><img src="/brand/logo-128.png" width={s} height={s} alt="" aria-hidden draggable={false} /></span>
       <span className="name">Sign2Say</span>
     </Link>
   );

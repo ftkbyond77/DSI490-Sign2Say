@@ -38,7 +38,7 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
 from modules.model_sync import local_copy
-from modules.tts import synthesize_wav_bytes, wav_bytes
+from modules.tts import speakable, synthesize_wav_bytes, wav_bytes
 
 log = logging.getLogger("tts")
 SPEECH_MODEL = _P(os.environ.get("SPEECH_MODEL", _root / "models" / "Speech-model-v4-TTS"))
@@ -323,7 +323,9 @@ def _piece(text: str, emotion: str | None, intensity: float | None, default_i: f
             emo = "neutral"
     if emo not in EMOTIONS and emo != "curious":
         raise HTTPException(400, f"unknown emotion {emotion!r}; use one of {EMOTIONS}")
-    return text.strip(), emo, round(float(default_i if intensity is None else intensity), 2)
+    # the Thai voices cannot read Latin script: fingerspelled letters / names (A–Z, a–z: "J A C K", "jack") are read by their Thai letter
+    # names ("เจ เอ ซี เค") — the same rule as modules/tts.speakable, applied here so the v4 GPU voice and the MMS fallback both get it
+    return speakable(text).strip(), emo, round(float(default_i if intensity is None else intensity), 2)
 
 
 @app.post("/v1/speak")

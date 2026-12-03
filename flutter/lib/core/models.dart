@@ -102,8 +102,9 @@ class TranslateResult {
     if (faceFer['ok'] == true) {
       final s = _m(faceFer['summary']);
       const th = {'neutral': 'เป็นกลาง', 'happy': 'มีความสุข', 'sad': 'เศร้า', 'angry': 'โกรธ', 'surprise': 'ประหลาดใจ', 'fear': 'กลัว', 'disgust': 'รังเกียจ'};
+      const cls = {'neutral': 'Neutral', 'happy': 'Happy', 'sad': 'Sad', 'angry': 'Angry', 'surprise': 'Surprise', 'fear': 'Fear', 'disgust': 'Disgust'};
       final e = _s(s['expression']) ?? 'unknown';
-      out.add(e == 'unknown' ? 'สีหน้า: ไม่แน่ใจ' : 'สีหน้า: ${th[e] ?? e} ${(_d(s['confidence']) * 100).round()}%');
+      out.add(e == 'unknown' ? 'สีหน้า: Unknown · ไม่แน่ใจ' : 'สีหน้า: ${cls[e] ?? e} · ${th[e] ?? e} ${(_d(s['confidence']) * 100).round()}%');
     }
     return out;
   }

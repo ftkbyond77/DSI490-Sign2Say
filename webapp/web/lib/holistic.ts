@@ -275,6 +275,8 @@ export const EMO_ICON: Record<string, string> = { neutral: "😐", happy: "😊"
 export const EMO_FACE: Record<string, [string, string]> = { neutral: ["หน้าปกติ", "เป็นกลาง"], happy: ["ยิ้ม", "มีความสุข"], sad: ["มุมปากตก", "เศร้า"],
   angry: ["ขมวดคิ้ว", "ไม่พอใจ / หรือกำลังถาม"], surprise: ["ตาโต ปากอ้า", "ประหลาดใจ"], fear: ["ตาเบิก", "กลัว / กังวล"], disgust: ["ย่นจมูก", "รังเกียจ"],
   unknown: ["ยังอ่านสีหน้าไม่ชัด", "ไม่แน่ใจ"] };
+/** The face model's class names (models/face-model-*: the 7 FER classes + "unknown"), shown next to what the face looks like. */
+export const EMO_CLASS: Record<string, string> = { neutral: "Neutral", happy: "Happy", sad: "Sad", angry: "Angry", surprise: "Surprise", fear: "Fear", disgust: "Disgust", unknown: "Unknown" };
 export type Emotion = { emotion: string; level: number };
 
 export class EmotionMeter {
@@ -362,17 +364,19 @@ let v2Font = "";
 function rounded(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
   ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
 }
-function pill(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, bg: string, fg: string, px: number) {
+function pill(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, bg: string, fg: string, px: number, mirrored = true) {
   ctx.save();
   if (!v2Font) v2Font = getComputedStyle(document.body).fontFamily || "sans-serif";
   ctx.font = `600 ${px}px ${v2Font}`;
   const tw = ctx.measureText(text).width, ph = px + 12, pw = tw + 22;
-  ctx.translate(x, Math.max(y, ph + 4)); ctx.scale(-1, 1);       // undo the CSS mirror for the text only
+  if (mirrored) { ctx.translate(x, Math.max(y, ph + 4)); ctx.scale(-1, 1); }      // undo the CSS mirror for the text only
+  else ctx.translate(Math.max(0, x - pw), Math.max(y, ph + 4));                    // a picture shown as it is (video files): right end at x
   rounded(ctx, 0, -ph - 4, pw, ph, ph / 2); ctx.fillStyle = bg; ctx.fill();
   ctx.fillStyle = fg; ctx.textBaseline = "middle"; ctx.fillText(text, 11, -4 - ph / 2 + 1);
   ctx.restore();
 }
-export function drawV2(ctx: CanvasRenderingContext2D, f: LmFrame | null, w: number, h: number, active: boolean, emo?: Emotion) {
+/** mirrored: the canvas is shown mirrored by CSS (the camera, default); false for a video file shown as it is. */
+export function drawV2(ctx: CanvasRenderingContext2D, f: LmFrame | null, w: number, h: number, active: boolean, emo?: Emotion, mirrored = true) {
   ctx.clearRect(0, 0, w, h);
   if (!f) return;
   const s = Math.max(1, h / 480);                                   // line widths follow the video size
@@ -400,8 +404,9 @@ export function drawV2(ctx: CanvasRenderingContext2D, f: LmFrame | null, w: numb
       ctx.beginPath(); ctx.moveTo(x, y + dy * c); ctx.lineTo(x, y); ctx.lineTo(x + dx * c, y); ctx.stroke();     // corner marks only
     }
     if (emo) {
-      const [look] = EMO_FACE[emo.emotion] ?? [EMO_TH[emo.emotion]];
-      pill(ctx, `สีหน้า · ${look}${emo.level > 0.15 ? ` ${Math.round(emo.level * 100)}%` : ""}`, b.x + b.w, b.y - 6 * s, active ? V2.faceOn : "rgba(13, 148, 136, .92)", "#fff", Math.round(13 * s));
+      const [look] = EMO_FACE[emo.emotion] ?? [EMO_TH[emo.emotion] ?? emo.emotion];
+      const cls = EMO_CLASS[emo.emotion] ?? emo.emotion;                 // the class itself, not only the look ("ยิ้ม · Happy")
+      pill(ctx, `สีหน้า · ${look} · ${cls}${emo.level > 0.15 ? ` ${Math.round(emo.level * 100)}%` : ""}`, b.x + b.w, b.y - 6 * s, active ? V2.faceOn : "rgba(13, 148, 136, .92)", "#fff", Math.round(13 * s), mirrored);
     }
   }
 }

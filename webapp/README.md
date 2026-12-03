@@ -12,7 +12,8 @@ http://localhost:8080:
 | path | screen (Figma) | what it does |
 |---|---|---|
 | `/` | v2-D หน้าแรก | choose the direction (3 steps each) or the two-person room; วิธีใช้ |
-| `/sign` | v2-C แอปเมนูข้าง | camera: โหมดสด / บันทึกเอง / อัปโหลดวิดีโอ · latest + previous result · tap a [?] word to teach it · ตั้งค่า (all the options below) |
+| `/sign` | v2-C แอปเมนูข้าง | camera: โหมดสด / บันทึกเอง · latest + previous result (words, speech, face class) · tap a [?] word to teach it · ตั้งค่า (all the options below) |
+| `/video` | แปลวิดีโอ | a video file: it plays with the landmark overlay while the same extractor as the camera reads it (≥ 15 frames per second of video; slower playback on a slow machine), then words + speech + face class; tap a word's stretch to replay it. Engine `lib/useVideoEngine.ts`; server extraction as the fallback for codecs the browser cannot play |
 | `/sign/live` | v2-B กล้องเต็มจอ | live mode full screen, big caption, history, reply box → the avatar answers in a picture-in-picture |
 | `/text` | v2-E ข้อความ → ภาษามือ | type or speak (Thai / English) → sign order (TSL grammar / Thai order) → 3D avatar with timeline, speed, characters; details: confidence, provenance, editor, .vrma |
 | `/chat` | v2-A ห้องสนทนา | signer on the camera (teal bubbles, spoken) ⇄ the other person types / speaks (coral bubbles, signed by the avatar) |
@@ -37,8 +38,8 @@ the `tts` service: `models/Speech-model-v4-TTS` on the GPU (youthful male / fema
 |---|---|---|
 | **บันทึกเอง** (record) | เปิดกล้อง → เริ่ม → sign a sentence → หยุด → ประมวลผล | landmarks of the recorded frames go to the API; the result (words, sentence) is shown and spoken |
 | **โหมดสด** (live) | เปิดกล้อง → choose โหมดสด → raise your hands and sign; put them down to finish | hands up = an utterance starts, hands down for 1.5 s (setting: 0.9 / 1.5 / 2.5 s — longer if you sign word by word) = it ends and is translated + spoken automatically, again and again. A hand raise shorter than 0.6 s is skipped quietly |
-| **อัปโหลดวิดีโอ** | pick a video file | the video is processed by MediaPipe **in your browser** (same path as the camera) |
-| **ให้เซิร์ฟเวอร์แยกจุด** | pick a video file | the server extracts the landmarks (same MediaPipe model in Python) |
+| **แปลวิดีโอ** (`/video`) | pick or drop a video file | the clip plays while MediaPipe reads it **in your browser** (the camera's detector, hand fill and face crops); the request follows the model's live-mode rules and is sent as soon as the hands are down, so the answer is usually ready when the clip ends |
+| **ให้เซิร์ฟเวอร์แยกจุด** | `/video`, when the browser cannot decode the file | the server extracts the landmarks (same MediaPipe model in Python; slower) |
 
 Options (remembered in this browser):
 

@@ -47,14 +47,15 @@ h1, h2, h3 { font-family: var(--head); margin: 0; }
 
 /* ------------------------------------------------------------------ building blocks */
 .logo { display: inline-flex; align-items: center; gap: 12px; font-family: var(--head); font-weight: 700; font-size: 24px; color: var(--ink); }
-.logo .mark { width: 44px; height: 44px; border-radius: 14px; background: var(--teal-600); display: grid; place-items: center; flex: none;
+.logo .mark { width: 44px; height: 44px; border-radius: 14px; background: #fff; display: grid; place-items: center; flex: none;
   transform: rotate(-6deg); box-shadow: 0 6px 16px rgba(0, 76, 76, .35); transition: transform .3s var(--ease-spring); }
 .logo:hover .mark { animation: wave .9s ease-in-out; }
 .logo.on-teal { color: #fff; font-size: 22px; gap: 10px; }
-.logo.on-teal .mark { width: 40px; height: 40px; border-radius: 13px; background: var(--teal-50); box-shadow: none; }
+.logo.on-teal .mark { width: 40px; height: 40px; border-radius: 13px; background: #fff; box-shadow: none; }
+.logo .mark img { display: block; object-fit: contain; }
 .logo.glass { color: var(--teal-50); font-size: 20px; padding: 8px 16px 8px 8px; border-radius: 20px; background: var(--glass); border: 1px solid var(--glass-line);
   backdrop-filter: blur(7px); -webkit-backdrop-filter: blur(7px); }
-.logo.glass .mark { width: 40px; height: 40px; border-radius: 13px; transform: none; box-shadow: none; }
+.logo.glass .mark { width: 40px; height: 40px; border-radius: 13px; transform: none; box-shadow: none; background: #fff; }
 
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 52px; min-width: 160px; padding: 0 24px; border-radius: 18px;
   border: 2px solid transparent; font-weight: 600; font-size: 17px; white-space: nowrap; background: var(--teal-800); color: #fff;
@@ -334,6 +335,19 @@ html[data-sidebar="folded"] .shell .sidebar .tip { display: none; }
 .listen.on img { animation: breathe .8s ease-in-out infinite; }
 .cues { display: flex; gap: 6px; flex-wrap: wrap; }
 .cues span { font-size: 13px; padding: 4px 10px; border-radius: 999px; background: rgba(7, 44, 46, .18); }
+/* face class of a result (components/sign/FaceClass.tsx) */
+.face-class { display: flex; flex-direction: column; gap: 6px; font-size: 14px; color: var(--ink-2); }
+.face-class .fc-main { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 6px 12px 6px 8px; border-radius: 14px; background: var(--teal-50); color: var(--teal-800); }
+.face-class .fc-ic { font-size: 18px; line-height: 1; }
+.face-class .fc-k { font-size: 12px; font-weight: 600; opacity: .75; }
+.face-class b { font-family: var(--head); font-size: 16px; }
+.face-class .fc-p { font-weight: 600; font-variant-numeric: tabular-nums; }
+.face-class .fc-near { font-size: 12px; opacity: .75; }
+.face-class .fc-per { display: flex; flex-wrap: wrap; gap: 6px; font-size: 12px; }
+.face-class .fc-per span { padding: 2px 8px; border-radius: 999px; background: rgba(13, 148, 136, .08); color: var(--teal-800); }
+.face-class.teal { color: #fff; }
+.face-class.teal .fc-main { background: rgba(7, 44, 46, .22); color: #fff; }
+.face-class.teal .fc-per span { background: rgba(7, 44, 46, .18); color: var(--teal-50); }
 .prev { display: flex; flex-direction: column; gap: 10px; padding: 18px; border-radius: 24px; background: #fff; box-shadow: var(--shadow-teal-sm); animation: rise .45s var(--ease-out) both; }
 .prev .cap { font-size: 13px; color: var(--ink-3); display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .prev .cap button { border: none; background: none; padding: 0; color: var(--teal-700); font-size: 13px; }
@@ -682,3 +696,31 @@ pre.ir { max-height: 300px; overflow: auto; background: var(--rose-50); border-r
   .det { display: none; }
   .caption { bottom: 128px; padding: 14px 18px; }
 }
+
+/* ------------------------------------------------------------------ /video — แปลวิดีโอ (app/video/page.tsx) */
+.camera.vstage { max-height: 72vh; }
+.camera.vstage video, .camera.vstage canvas { object-fit: contain; }
+.camera.vstage canvas { pointer-events: none; }
+.camera.vstage.empty { background: linear-gradient(150deg, #eaf4f4 0%, #cfe6e6 100%); }
+.camera.vstage.drag { outline: 3px dashed var(--teal-600); outline-offset: -10px; }
+.v-drop { position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px;
+  border: none; background: transparent; color: var(--teal-800); text-align: center; cursor: pointer; }
+.v-drop b { font-family: var(--head); font-size: 22px; }
+.v-drop > span:not(.v-drop-ic) { font-size: 14px; color: var(--ink-3); }
+.v-drop .cam-checks { margin-top: 8px; text-align: left; }
+.v-drop-ic { width: 76px; height: 76px; border-radius: 26px; display: grid; place-items: center; background: #fff; color: var(--teal-700); box-shadow: 0 8px 22px rgba(4, 47, 46, .12);
+  transition: transform .25s var(--ease-spring); }
+.v-drop:hover .v-drop-ic { transform: translateY(-3px) scale(1.04); }
+.v-fallback { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.v-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; width: 100%; }
+.v-timing { font-size: 12px; color: var(--teal-100); }
+.v-tl { width: 100%; display: flex; flex-direction: column; gap: 6px; }
+.v-tl small { font-size: 12px; color: var(--teal-100); }
+.v-tl-track { position: relative; height: 34px; border-radius: 10px; background: rgba(7, 44, 46, .22); }
+.v-tl-seg { position: absolute; top: 3px; bottom: 3px; min-width: 18px; border: none; border-radius: 7px; padding: 0 6px; overflow: hidden; display: grid; place-items: center;
+  font-size: 12px; font-weight: 600; white-space: nowrap; transition: transform .15s var(--ease-out), filter .15s; }
+.v-tl-seg span { overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.v-tl-seg.ok { background: #fff; color: var(--teal-800); }
+.v-tl-seg.low { background: var(--amber-300); color: #3b2a05; }
+.v-tl-seg:hover:not(:disabled) { transform: translateY(-1px); filter: brightness(1.05); }
+.v-tl-seg:disabled { cursor: default; opacity: .8; }

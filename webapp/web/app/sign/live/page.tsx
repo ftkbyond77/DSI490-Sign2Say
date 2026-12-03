@@ -120,9 +120,7 @@ export default function LivePage() {
       {!shown && !replyOpen && !e.progress && !e.liveWords && live && <div className="caption glass"><span className="hint">ยกมือแล้วทำภาษามือเป็นประโยค · ลดมือเพื่อให้ระบบแปลและอ่านออกเสียง</span></div>}
 
       <div className="im-controls">
-        <label className="side" aria-label="อัปโหลดวิดีโอ" title="อัปโหลดวิดีโอ"><Ic n="upload-mint" s={24} />
-          <input type="file" accept="video/*" onChange={(ev) => { const f = ev.target.files?.[0]; if (f) e.onFile(f); ev.target.value = ""; }} />
-        </label>
+        <Link href="/video" className="side" aria-label="แปลวิดีโอ (อัปโหลด)" title="แปลวิดีโอ (อัปโหลด)"><Ic n="upload-mint" s={24} /></Link>
         {live ? <button className="stop" onClick={() => { e.stopLive(); e.closeCamera(); router.push("/sign"); }} aria-label="หยุดโหมดสด" title="หยุดโหมดสด"><i /></button>
           : <button className="stop start" onClick={() => e.startLive()} aria-label="เริ่มโหมดสด" disabled={e.status === "loading"}><i /></button>}
         <button className="side" onClick={() => setReplyOpen(!replyOpen)} aria-label="ตอบกลับด้วยอวาตาร์" title="ตอบกลับ (อวาตาร์ทำภาษามือ)"><Ic n="chat-mint" s={24} /></button>

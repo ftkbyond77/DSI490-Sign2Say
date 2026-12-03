@@ -1,6 +1,6 @@
 "use client";
 // The sign → text engine shared by every screen that has a camera (/sign, /sign/live, /chat): webcam + MediaPipe Holistic in the
-// browser, manual recording or live mode (hands up = an utterance starts, hands down = it ends), video upload, the server request
+// browser, manual recording or live mode (hands up = an utterance starts, hands down = it ends) (video files: lib/useVideoEngine.ts), the server request
 // with streamed progress, and speech. The logic is the one of the original SignStudio (components/SignStudio.tsx, kept at /classic);
 // only the UI moved out, so each screen draws it its own way.
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -8,7 +8,7 @@ import { openWidestCamera } from "@/lib/camera";
 import { ExpressionModel, type FaceCrop } from "@/lib/expression";
 import { drawV2 as draw, EmotionMeter, FRAMING_P99, handScale, handsRaised, handsUp, handsUpReal, Normalizer, parts, type Delegate, type Emotion, type LmFrame, type Tone } from "@/lib/holistic";
 import { createDetector, getDetector, preloadDetector, replaceDetector, type Detector } from "@/lib/detector";   // MediaPipe in a Web Worker (main-thread fallback inside)
-import { info, openLive, speak, translateFramesStream, warmVoice, translateVideoOnServerStream, vocabList, type LiveSocket, type LiveWords, type Options, type Progress, type TranslateResult } from "@/lib/api";
+import { info, openLive, speak, translateFramesStream, warmVoice, vocabList, type LiveSocket, type LiveWords, type Options, type Progress, type TranslateResult } from "@/lib/api";
 import { b64ToBytes, playWav, unlockAudio } from "@/lib/audio";
 import { sayable, shownText } from "@/lib/shown";
 import { signWords } from "@/lib/mysigns";
@@ -102,7 +102,6 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
   const detRef = useRef<Detector | null>(null);
   const delegateRef = useRef<Delegate>("GPU");
   const genRef = useRef(0);                                       // the camera loop that is current (a loop from before a close / re-open stops itself)
-  const fileDetRef = useRef<{ det: Detector; t: number } | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number>(0);
   const framesRef = useRef<LmFrame[]>([]);
@@ -493,44 +492,12 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
     set(streamRef.current ? "camera" : "idle");
   };
 
-  const onFile = async (file: File, onServer = false) => {
-    unlockAudio();
-    setError(""); const prev = statusRef.current; set("processing");
-    try {
-      if (onServer) {
-        const r = await translateVideoOnServerStream(file, optsRef.current, setProgress);
-        setProgress({ stage: "done", p: 1 }); await handle({ ...r, title: file.name }); return;
-      }
-      if (!fileDetRef.current) fileDetRef.current = { det: await createDetector("CPU"), t: 1000 };
-      const F = fileDetRef.current;
-      const FN = new Normalizer(); FN.enabled = autoLightRef.current;
-      const v = document.createElement("video");
-      v.muted = true; v.playsInline = true; v.src = URL.createObjectURL(file);
-      await new Promise((ok, bad) => { v.onloadeddata = ok; v.onerror = () => bad(new Error("เบราว์เซอร์เปิดไฟล์วิดีโอนี้ไม่ได้ (codec ไม่รองรับ) — ลอง “ให้เซิร์ฟเวอร์แยกจุด” ในการตั้งค่า")); });
-      const frames: LmFrame[] = [];
-      const base = F.t;                                    // VIDEO-mode timestamps must keep increasing across files
-      for (let t = 0; t < v.duration; t += 1 / 25) {
-        v.currentTime = t;
-        await new Promise((ok) => { v.onseeked = ok; });
-        const f = await F.det.detect(FN.frame(v, t * 1000), base + t * 1000, false);
-        if (f) frames.push({ ...f, t: t * 1000 });
-        if (frames.length % 5 === 0) setProgress({ stage: "browser", p: 0.6 * (t / v.duration) });
-      }
-      F.t = base + v.duration * 1000 + 1000;
-      const r = await request(frames, v.videoWidth, v.videoHeight, (x) => setProgress({ stage: x.stage, p: 0.6 + 0.4 * x.p }));
-      setProgress({ stage: "done", p: 1 });
-      await handle({ ...r, title: file.name });
-      URL.revokeObjectURL(v.src);
-    } catch (e) { setError(`ประมวลผลวิดีโอไม่สำเร็จ: ${(e as Error).message}`); }
-    finally { setTimeout(() => setProgress(null), 600); set(prev === "processing" ? "idle" : prev === "recording" ? "camera" : prev); }
-  };
-
   const camOn = status === "camera" || status === "recording" || status === "recorded" || (status === "processing" && !!streamRef.current);
 
   return {
     videoRef, canvasRef, status, mode, setMode, liveState, liveNote, liveWords, handsLost, framing, nFrames, fps, delegate, seen, exposure, tone, camSize,
     speaking, vocab, results, error, setError, progress, model, apiDown, camOn, autoLight, minP: opts.minP ?? DEFAULT_OPTS.minP,
-    openCamera, closeCamera, startLive, stopLive, startRec, stopRec, process, onFile, say,
+    openCamera, closeCamera, startLive, stopLive, startRec, stopRec, process, say,
   };
 }
 export type SignEngine = ReturnType<typeof useSignEngine>;
