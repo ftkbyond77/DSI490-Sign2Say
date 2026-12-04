@@ -375,26 +375,63 @@ function pill(ctx: CanvasRenderingContext2D, text: string, x: number, y: number,
   ctx.fillStyle = fg; ctx.textBaseline = "middle"; ctx.fillText(text, 11, -4 - ph / 2 + 1);
   ctx.restore();
 }
+// Display only (nothing here reaches the recogniser): a fast-moving hand is often a motion-blurred smear for a few frames that no detector
+// finds (user's webcam clip: right hand missing in 59 % of frames, almost all of them blurred). So the lines do not blink, the last hand stays
+// on screen up to HOLD_MS while its arm is still seen, moved with the pose wrist and fading out. The request keeps the real (missing) hand.
+const HOLD_MS = 400;
+const POSE_WRIST = { lh: 15, rh: 16 } as const;
+type Held = { pts: number[][]; t: number; wr: number[] | null };
+const holds = new WeakMap<CanvasRenderingContext2D, { lh: Held | null; rh: Held | null; t: number }>();
+function shownHand(ctx: CanvasRenderingContext2D, f: LmFrame, k: "lh" | "rh"): { pts: number[][]; alpha: number } | null {
+  let st = holds.get(ctx);
+  if (!st || f.t < st.t) { st = { lh: null, rh: null, t: f.t }; holds.set(ctx, st); }    // a new stream / video restarted
+  st.t = f.t;
+  const wr = f.pose.length === 33 && f.pose[POSE_WRIST[k]][3] > 0.5 ? f.pose[POSE_WRIST[k]] : null;
+  if (f[k].length === 21) { st[k] = { pts: f[k], t: f.t, wr }; return { pts: f[k], alpha: 1 }; }
+  const hd = st[k], age = hd ? f.t - hd.t : Infinity;
+  if (!hd || age > HOLD_MS || !wr || !hd.wr || wr[1] > 1) { if (age > HOLD_MS) st[k] = null; return null; }
+  const dx = wr[0] - hd.wr[0], dy = wr[1] - hd.wr[1];                      // follow the arm
+  return { pts: hd.pts.map((p) => [p[0] + dx, p[1] + dy]), alpha: 0.85 * (1 - age / HOLD_MS) + 0.1 };
+}
+
 /** mirrored: the canvas is shown mirrored by CSS (the camera, default); false for a video file shown as it is. */
 export function drawV2(ctx: CanvasRenderingContext2D, f: LmFrame | null, w: number, h: number, active: boolean, emo?: Emotion, mirrored = true) {
   ctx.clearRect(0, 0, w, h);
   if (!f) return;
   const s = Math.max(1, h / 480);                                   // line widths follow the video size
-  const line = (a: number[], b: number[]) => { ctx.beginPath(); ctx.moveTo(a[0] * w, a[1] * h); ctx.lineTo(b[0] * w, b[1] * h); ctx.stroke(); };
+  const X = (p: number[]) => p[0] * w, Y = (p: number[]) => p[1] * h;
+  // Chrome rasterises a single straight segment on a fast path: one stroke per bone is cheaper on the GPU (which MediaPipe shares) than
+  // one batched path (measured in Chrome, 1280×720: batched + outline + erase-under-hands 1.6 ms/frame, this 0.69 ms, before 0.60 ms)
+  const line = (a: number[], b: number[]) => { ctx.beginPath(); ctx.moveTo(X(a), Y(a)); ctx.lineTo(X(b), Y(b)); ctx.stroke(); };
   ctx.lineCap = "round"; ctx.lineJoin = "round";
-  ctx.lineWidth = 2.5 * s; ctx.strokeStyle = V2.body;
-  if (f.pose.length === 33) for (const [a, b] of POSE_EDGES) if (f.pose[a][3] > 0.5 && f.pose[b][3] > 0.5) line(f.pose[a], f.pose[b]);
-  for (const [hand, col] of [[f.lh, V2.left], [f.rh, V2.right]] as const) {
-    if (hand.length !== 21) continue;
-    ctx.strokeStyle = col; ctx.lineWidth = 3 * s; ctx.globalAlpha = 0.9;
-    for (const [a, b] of HAND_EDGES) line(hand[a], hand[b]);
-    ctx.globalAlpha = 1;
-    for (const [k, p] of hand.entries()) {
+  const hands = [[shownHand(ctx, f, "lh"), V2.left, 13, 15], [shownHand(ctx, f, "rh"), V2.right, 14, 16]] as const;
+  // body: shoulders + arms only (the shoulder→hip lines crossed the hands signing in front of the chest), and a forearm ends at its hand's
+  // own wrist when that hand is on its arm (the pose wrist is often off the hand: the line ran across the palm)
+  if (f.pose.length === 33) {
+    const P = f.pose, ok = (i: number) => P[i][3] > 0.5;
+    ctx.lineWidth = 2.5 * s; ctx.strokeStyle = V2.body;
+    if (ok(11) && ok(12)) line(P[11], P[12]);
+    for (const [hd, , el, wi] of hands) {
+      const sh = el - 2;
+      if (ok(sh) && ok(el)) line(P[sh], P[el]);
+      if (!ok(el)) continue;
+      const fore = Math.hypot(X(P[wi]) - X(P[el]), Y(P[wi]) - Y(P[el]));
+      const end = hd && Math.hypot(X(hd.pts[0]) - X(P[wi]), Y(hd.pts[0]) - Y(P[wi])) < 0.6 * Math.max(fore, 40 * s) ? hd.pts[0] : ok(wi) ? P[wi] : null;
+      if (end) line(P[el], end);
+    }
+  }
+  for (const [hd, col] of hands) {
+    if (!hd) continue;
+    ctx.globalAlpha = hd.alpha;
+    ctx.strokeStyle = col; ctx.lineWidth = 3 * s;
+    for (const [a, b] of HAND_EDGES) line(hd.pts[a], hd.pts[b]);
+    for (const [k, p] of hd.pts.entries()) {
       const r = ([4, 8, 12, 16, 20].includes(k) ? 4.2 : 2.8) * s;
-      ctx.beginPath(); ctx.arc(p[0] * w, p[1] * h, r, 0, 2 * Math.PI);
+      ctx.beginPath(); ctx.arc(X(p), Y(p), r, 0, 2 * Math.PI);
       ctx.fillStyle = "#fff"; ctx.fill(); ctx.lineWidth = 1.6 * s; ctx.strokeStyle = col; ctx.stroke();
     }
   }
+  ctx.globalAlpha = 1;
   if (f.face.length === 68) {
     const b = box(f.face, w, h, 0.15);
     b.y -= b.h * 0.12; b.h *= 1.12;

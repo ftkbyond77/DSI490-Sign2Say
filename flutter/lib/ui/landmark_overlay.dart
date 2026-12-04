@@ -5,7 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../core/edge.dart';
 
 /// The camera overlay (Android app and the browser build alike), the website's look (webapp/web/lib/holistic.ts drawV2):
-/// the arms as soft lines, both hands in strong orange with white joints (bigger at the finger tips), the face as four corner marks
+/// the shoulders + arms as soft lines, both hands in strong orange with white joints (bigger at the finger tips), the face as four corner marks
 /// (brighter while a sentence is being signed) with the face model's reading above it ("สีหน้า · ยิ้ม 72%"). Painted once per analysed
 /// frame, sized to the picture (lines scale with the video height, like the web).
 class LandmarkOverlay extends StatelessWidget {
@@ -31,7 +31,6 @@ const _body = Color(0x73CCFBF1); // the web's V2.body
 const _face = Color(0xE699F6E4); // V2.face
 const _faceOn = Color(0xFF2DD4BF); // V2.faceOn (signing)
 
-const _poseEdges = [[11, 12], [11, 13], [13, 15], [12, 14], [14, 16], [11, 23], [12, 24]];
 const _handEdges = [[0, 1], [1, 2], [2, 3], [3, 4], [0, 5], [5, 6], [6, 7], [7, 8], [5, 9], [9, 10], [10, 11], [11, 12], [9, 13], [13, 14],
   [14, 15], [15, 16], [13, 17], [17, 18], [18, 19], [19, 20], [0, 17]];
 const _tips = {4, 8, 12, 16, 20};
@@ -46,6 +45,37 @@ const faceLook = {
 const faceClassName = {
   'neutral': 'Neutral', 'happy': 'Happy', 'sad': 'Sad', 'angry': 'Angry', 'surprise': 'Surprise', 'fear': 'Fear', 'disgust': 'Disgust', 'unknown': 'Unknown',
 };
+
+/// Display only (the request keeps the real, missing hand): a fast hand is often a motion-blurred smear for a few frames that no detector
+/// finds, so the last hand stays on screen up to [_holdMs] while its arm is seen, moved with the pose wrist and fading (the web's shownHand).
+const _holdMs = 400.0;
+final _held = <bool, (List<List<double>>, double, List<double>?)?>{true: null, false: null};
+var _heldT = double.negativeInfinity;
+
+(List<List<double>>, double)? _shownHand(LmFrame f, bool left) {
+  if (f.t < _heldT) {                                                           // a new stream
+    _held[true] = null;
+    _held[false] = null;
+  }
+  _heldT = f.t;
+  final hand = left ? f.lh : f.rh, wi = left ? 15 : 16;
+  final wr = f.pose.length == 33 && f.pose[wi][3] > 0.5 ? f.pose[wi] : null;
+  if (hand.length == 21) {
+    _held[left] = (hand, f.t, wr);
+    return (hand, 1.0);
+  }
+  final hd = _held[left];
+  if (hd == null) return null;
+  final age = f.t - hd.$2;
+  if (age > _holdMs) {
+    _held[left] = null;
+    return null;
+  }
+  final w0 = hd.$3;
+  if (wr == null || w0 == null || wr[1] > 1) return null;
+  final dx = wr[0] - w0[0], dy = wr[1] - w0[1];                                  // follow the arm
+  return ([for (final q in hd.$1) [q[0] + dx, q[1] + dy]], 0.85 * (1 - age / _holdMs) + 0.1);
+}
 
 class _Painter extends CustomPainter {
   _Painter(this.f, this.active, this.expression, this.confidence, this.mirrored);
@@ -67,26 +97,38 @@ class _Painter extends CustomPainter {
       ..strokeCap = StrokeCap.round
       ..strokeJoin = StrokeJoin.round;
 
+    final hands = [(_shownHand(f, true), 13, 15), (_shownHand(f, false), 14, 16)];
+    // body: shoulders + arms only (shoulder→hip lines crossed the hands signing in front of the chest); a forearm ends at its hand's own
+    // wrist when that hand is on its arm (the pose wrist is often off the hand) — the web's drawV2
     if (f.pose.length == 33) {
+      final pp = f.pose;
+      bool ok(int i) => pp[i][3] > 0.5;
       line
         ..color = _body
         ..strokeWidth = 2.5 * s;
-      for (final e in _poseEdges) {
-        if (f.pose[e[0]][3] > 0.5 && f.pose[e[1]][3] > 0.5) canvas.drawLine(p(f.pose[e[0]]), p(f.pose[e[1]]), line);
+      if (ok(11) && ok(12)) canvas.drawLine(p(pp[11]), p(pp[12]), line);
+      for (final (hd, el, wi) in hands) {
+        final sh = el - 2;
+        if (ok(sh) && ok(el)) canvas.drawLine(p(pp[sh]), p(pp[el]), line);
+        if (!ok(el)) continue;
+        final fore = (p(pp[wi]) - p(pp[el])).distance;
+        final List<double>? end = hd != null && (p(hd.$1[0]) - p(pp[wi])).distance < 0.6 * math.max(fore, 40 * s) ? hd.$1[0] : ok(wi) ? pp[wi] : null;
+        if (end != null) canvas.drawLine(p(pp[el]), p(end), line);
       }
     }
-    for (final hand in [f.lh, f.rh]) {
-      if (hand.length != 21) continue;
+    for (final (hd, _, _) in hands) {
+      if (hd == null) continue;
+      final hand = hd.$1, a = hd.$2;
       line
-        ..color = _hand
+        ..color = _hand.withValues(alpha: a)
         ..strokeWidth = 3.6 * s;
       for (final e in _handEdges) {
         canvas.drawLine(p(hand[e[0]]), p(hand[e[1]]), line);
       }
-      final fill = Paint()..color = Colors.white;
+      final fill = Paint()..color = Colors.white.withValues(alpha: a);
       final ring = Paint()
         ..style = PaintingStyle.stroke
-        ..color = _handEdge
+        ..color = _handEdge.withValues(alpha: a)
         ..strokeWidth = 1.8 * s;
       for (var k = 0; k < 21; k++) {
         final r = (_tips.contains(k) ? 4.4 : 3.0) * s;

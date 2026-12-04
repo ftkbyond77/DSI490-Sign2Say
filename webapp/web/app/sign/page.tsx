@@ -9,6 +9,7 @@ import { CamToggle, CameraFeed, Dot, Seen, statusOf } from "@/components/sign/Ca
 import LiveWords from "@/components/sign/LiveWords";
 import Words, { cues, shownText, useSigns } from "@/components/sign/Words";
 import FaceClass from "@/components/sign/FaceClass";
+import Tutorial from "@/components/tutorial/Tutorial";
 import { Ic, ProgressBar, Sentence } from "@/components/ui";
 import type { TranslateResult } from "@/lib/api";
 import { useSignEngine, useSignSettings, type SignEngine } from "@/lib/useSignEngine";
@@ -87,6 +88,8 @@ export default function SignPage() {
       </div>
       <datalist id="vocab-list">{e.vocab.map((w) => <option key={w} value={w} />)}</datalist>
       {showSettings && <SettingsSheet s={settings} model={e.model} quick onClose={() => setShowSettings(false)} />}
+      {/* first visit: the tutorial opens by itself; afterwards it waits in the round button at the bottom right */}
+      <Tutorial />
     </AppShell>
   );
 }
