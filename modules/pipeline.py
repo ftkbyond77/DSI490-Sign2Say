@@ -595,6 +595,13 @@ class SignPipeline:
 
         def _avg(x):
             return x.reshape(len(spans), len(J), -1).mean(1)
+        _dc = {}
+
+        def desc(a_, b_):              # latency: one hand-shape descriptor per span (the single crop = jitter crop 0 was described twice)
+            k_ = (a_, b_)
+            if k_ not in _dc:
+                _dc[k_] = descriptor(st["kpi"], st["sc"], a_, b_)
+            return _dc[k_]
         enc = rb.scores(self.span(HH, sp)) if not jit else _avg(rb.scores(self.span(HH, _jit(sp, len(HH)))))
         if rd.get("crops"):     # boundary-robust reading: the span ± a sixth of its length on either side (5 readings averaged)
             T_ = len(HH)
@@ -605,9 +612,9 @@ class SignPipeline:
             ce = rb.scores(self.span(HH, crops)).reshape(len(sp), 4, -1)
             enc = np.where(enc > -1.5, (enc + ce.sum(1)) / 5, enc)
         if hb is not None and jit:
-            hand = _avg(hb.scores(np.stack([descriptor(st["kpi"], st["sc"], a, b) for a, b in _jit(spans, len(st["kpi"]))])))
+            hand = _avg(hb.scores(np.stack([desc(a, b) for a, b in _jit(spans, len(st["kpi"]))])))
         else:
-            hand = hb.scores(np.stack([descriptor(st["kpi"], st["sc"], a, b) for a, b in spans])) if hb is not None else np.full_like(enc, -2.0)
+            hand = hb.scores(np.stack([desc(a, b) for a, b in spans])) if hb is not None else np.full_like(enc, -2.0)
         lw, lb = float(rd.get("lm_w", 0.0)), getattr(bank, "lm", None)
         lm_top = None
         if rd.get("primary") == "lm" and lb is not None and self.lm is not None:
@@ -642,7 +649,7 @@ class SignPipeline:
         feat = (enc, hand, fused)
         if jit and rd.get("jitter_cal") == "single" and rd.get("primary") != "lm":
             e1 = rb.scores(self.span(HH, sp))
-            h1 = hb.scores(np.stack([descriptor(st["kpi"], st["sc"], a, b) for a, b in spans])) if hb is not None else np.full_like(e1, -2.0)
+            h1 = hb.scores(np.stack([desc(a, b) for a, b in spans])) if hb is not None else np.full_like(e1, -2.0)
             f1 = fuse(e1, h1, w)
             if lw and lb is not None and self.lm is not None:
                 f1 = fuse(f1, lm if not rd.get("jitter_lm", 1) else lb.scores(self.lm.spans(st["kpi"], st["sc"], spans)), lw)

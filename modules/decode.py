@@ -508,6 +508,28 @@ def status_of(p, cal):
 
 
 # ----------------------------------------------------------------------------- v7 post-processing (prompt_9 P2)
+VALID_FEATS = ["len", "log_len", "p_sign", "null_gap", "p_correct", "z", "margin", "score", "support_ratio", "gap_prev", "gap_next", "unknown",
+               "len_rel"]
+
+
+def valid_features(segs):
+    """[n, len(VALID_FEATS)] evidence that a decoded segment is a real sign (not the hands moving between two signs): its length (also
+    relative to the utterance's median segment), the tagger's P(sign), likeness to the null prototype, the calibrated P(correct) and the
+    reading's strength, and the frames to its neighbours (transitions sit tight between two signs). Everything is already computed."""
+    if not segs:
+        return np.zeros((0, len(VALID_FEATS)), np.float32)
+    L = np.array([s["f1"] - s["f0"] for s in segs], np.float32)
+    med = float(np.median(L))
+    rows = []
+    for i, s in enumerate(segs):
+        gp = s["f0"] - segs[i - 1]["f1"] if i > 0 else 50
+        gn = segs[i + 1]["f0"] - s["f1"] if i + 1 < len(segs) else 50
+        rows.append([L[i], np.log(max(L[i], 1.0)), s.get("p_sign", 0.0), s.get("null_gap", 0.0), s.get("p_correct", 0.0), s.get("z", 0.0),
+                     s.get("margin", 0.0), s.get("score", 0.0), min(s.get("support_ratio", 1.0), 5.0), min(max(gp, -10), 50), min(max(gn, -10), 50),
+                     float(s.get("status") == "unknown"), L[i] / max(med, 1.0)])
+    return np.asarray(rows, np.float32)
+
+
 def postprocess(segs, cfg):
     """After calibration. (a) a segment that is short, looks like the null prototype or has a weak tagger P(sign), and is not an
     accepted word, is a hand transition between signs → status 'transition' (kept in the timeline, never sent to the sentence);
@@ -515,7 +537,20 @@ def postprocess(segs, cfg):
     only its most probable occurrence keeps it, the others fall back to their next candidate or become unknown."""
     pp = cfg.get("post", {})
     min_f, null_max, psign_min = pp.get("min_frames", 10), pp.get("null_gap_max", 0.0), pp.get("p_sign_min", 0.55)
-    for s in segs:
+    vm = pp.get("valid")
+    # seg opt (2026-12): when spotting.json post.valid is set, a learned test (LogReg over VALID_FEATS, fitted on tune sentences, signer-grouped
+    # CV) replaces rule (a): a non-accepted segment with P(real sign) < thr is a transition. thr_nw: a stricter bar for the segments rule (a)
+    # flagged as both null-like and weak (the real signs it hid were mostly there, but so are the rest-pose leftovers). Without post.valid: rule (a).
+    if vm:
+        P = LogReg.from_dict(vm["model"]).predict(valid_features(segs)) if segs else np.zeros(0)
+        for s, p in zip(segs, P):
+            s["p_valid"] = round(float(p), 4)
+            if s["status"] == "accepted":
+                continue
+            nw = s["null_gap"] > null_max and s["p_sign"] < psign_min
+            if p < (vm.get("thr_nw", vm["thr"]) if nw else vm["thr"]):
+                s["status"], s["reason"] = "transition", "hand_transition"
+    for s in (segs if not vm else ()):
         if s["status"] == "accepted":
             continue
         short = (s["f1"] - s["f0"]) < min_f

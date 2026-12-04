@@ -175,6 +175,18 @@ def _compile_later(e, calls):
     if not calls or e.dev != "cuda" or not (shutil.which("gcc") or shutil.which("cc")):
         log.warning("speech compile skipped (calls=%d dev=%s compiler=%s) — eager DiT", len(calls or []), e.dev, bool(shutil.which("gcc") or shutil.which("cc")))
         return
+    # 2026-12-04: the build runs at the lowest CPU priority with few compile workers. At full priority its inductor workers took up to ~7 cores
+    # for 1-3 min right after `compose up` — exactly when the first user signs: sign-api's face calls timed out (every overlay call failed)
+    # and translates slowed down. Niced, it only uses idle CPU (the compile ends later; the kernels and the swap are unchanged).
+    try:
+        os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 19)      # Linux: per thread; the compile workers it starts inherit it
+    except Exception:                                               # noqa: BLE001
+        pass
+    try:
+        import torch._inductor.config as _icfg
+        _icfg.compile_threads = max(1, int(os.environ.get("SPEECH_COMPILE_THREADS", "2")))
+    except Exception:                                               # noqa: BLE001
+        pass
     t0 = time.time()
     try:
         tr = e.model.transformer

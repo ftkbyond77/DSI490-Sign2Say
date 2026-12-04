@@ -84,25 +84,76 @@ def face_branch():
         _face = False
         if FACE_FER_DIR and (Path(FACE_FER_DIR) / "config.json").exists():
             try:
-                from concurrent.futures import ThreadPoolExecutor
                 from modules.face_fer import FaceBranch
                 _face = FaceBranch(FACE_FER_DIR, threads=int(os.environ.get("FACE_THREADS", "2")))
-                _face_pool = ThreadPoolExecutor(1, thread_name_prefix="face")      # the face work never runs on the sign thread
+                _face_pool = _FacePool()                                            # the face work never runs on the sign thread
                 logging.getLogger("sign-api").info("face_branch=%s providers=%s", _face.model.version, _face.model.sess.get_providers())
             except Exception as e:  # noqa: BLE001
                 logging.getLogger("sign-api").error("face branch unavailable: %s", e)
     return _face or None
 
 
+class _FacePool:
+    """The face thread (2026-12-04): ONE worker (FaceBranch keeps per-call state), a priority queue instead of a FIFO.
+    - a translate's face pass (prio 0) runs before waiting live overlay calls (prio 1): it no longer queues behind them;
+    - a waiting call whose caller gave up is cancelled by the caller and skipped (live calls of several clients keep their FIFO order);
+    - each future gets `started` (an Event set when it begins), so a caller can bound the QUEUE wait separately from the run.
+    Same calls on the same inputs as before → the same answers; only the order of waiting work changes."""
+
+    def __init__(self):
+        import heapq, itertools, threading
+        self._h, self._n, self._cv, self._heapq = [], itertools.count(), threading.Condition(), heapq
+        threading.Thread(target=self._run, name="face", daemon=True).start()
+
+    def submit(self, fn, *a, prio=0, **kw):
+        from concurrent.futures import Future
+        import threading
+        fut = Future(); fut.started = threading.Event()
+        fut.add_done_callback(lambda f: f.started.set())      # a cancelled call wakes its waiter at once
+        with self._cv:
+            self._heapq.heappush(self._h, (prio, next(self._n), fut, fn, a, kw))
+            self._cv.notify()
+        return fut
+
+    def _run(self):
+        while True:
+            with self._cv:
+                while not self._h:
+                    self._cv.wait()
+                _, _, fut, fn, a, kw = self._heapq.heappop(self._h)
+            if not fut.set_running_or_notify_cancel():
+                continue
+            fut.started.set()
+            try:
+                fut.set_result(fn(*a, **kw))
+            except BaseException as e:  # noqa: BLE001
+                fut.set_exception(e)
+
+
+FACE_RUN_S = float(os.environ.get("FACE_RUN_S", "4"))       # a live call that has STARTED is waited for this long (it is not stopped anyway)
+
+
 def _face_call(fn, *a, timeout=float(os.environ.get("FACE_TIMEOUT_S", "3")), **kw):
-    """Run a face-branch call on its own thread with a deadline. Any failure / timeout = None (the caller answers `unknown`); never raises."""
+    """Run a face-branch call on the face thread. timeout bounds the wait in the QUEUE; once the call runs, its answer is waited for (up to
+    FACE_RUN_S). Before 2026-12-04 the deadline covered queue + run: a live call slower than 1.5 s (CPU shared with the browser's MediaPipe)
+    was abandoned while still running, the next call queued behind it and missed its deadline too, and from then on EVERY overlay call
+    failed while the face thread stayed 100 % busy on answers nobody read (and each translate's face pass waited behind them).
+    Any failure / timeout = None (the caller answers `unknown`); never raises."""
     fb = face_branch()
     if fb is None or _face_pool is None:
         return None
+    fut = None
     try:
-        return _face_pool.submit(getattr(fb, fn), *a, **kw).result(timeout=timeout)
+        t0 = time.perf_counter()
+        fut = _face_pool.submit(getattr(fb, fn), *a, prio=1 if fn == "live" else 0, **kw)
+        if not fut.started.wait(timeout):
+            raise TimeoutError("queued")
+        # live overlay: a started call is waited for (its answer is the next label); other calls keep the old total deadline
+        return fut.result(timeout=FACE_RUN_S if fn == "live" else max(0.0, timeout - (time.perf_counter() - t0)))
     except Exception as e:  # noqa: BLE001
-        logging.getLogger("sign-api").warning("face branch %s failed or timed out: %s", fn, e)
+        if fut is not None:
+            fut.cancel()            # not started yet → never runs
+        logging.getLogger("sign-api").warning("face branch %s failed or timed out: %s", fn, type(e).__name__ if not str(e) else e)
         return None
 
 
@@ -121,6 +172,14 @@ def warm():
             rng = np.random.default_rng(0)
             fb.live([dict(t=0.2 * i, g=rng.integers(60, 200, 2304, dtype=np.uint8), side_px=80,
                           **({"g96": rng.integers(60, 200, 9216, dtype=np.uint8)} if "g96" in w else {})) for i in range(16)])
+            # cold start (2026-12-03): the first sentences' face pass (prepare = every crop of the utterance in one call: the 48x48 net takes the
+            # whole batch at once) still ran cold after ready — each new large batch size paid its start-up, the translate waited for it
+            # (FACE_TIMEOUT_S) and the first live calls queued behind it and timed out. One utterance-sized pass per typical size here (distinct
+            # crops: the crop cache would skip repeats). Same nets, same calls as a request; the results are thrown away.
+            for n in (24, 48, 96):
+                cr = [dict(t=0.1 * i, g=rng.integers(60, 200, 2304, dtype=np.uint8), side_px=80,
+                           **({"g96": rng.integers(60, 200, 9216, dtype=np.uint8)} if "g96" in w else {})) for i in range(n)]
+                fb.finish(fb.prepare(cr, 0.0), [dict(t0=0.0, t1=0.1 * n)])
     except Exception as e:  # noqa: BLE001
         print("face warm-up skipped:", e)
     p = pipe()
@@ -135,6 +194,19 @@ def warm():
         kpi, sc, present = rng.uniform(0.3, 0.7, (T, 133, 2)).astype(np.float32), np.ones((T, 133), np.float32), np.ones(T, bool)
         prob, H = p._tag(kpi, sc, present)
         p._spot(kpi, sc, prob, present, H)
+        # cold start (2026-12-03): random frames give no sign segment, so the reading stages (span head over segments, hand descriptors,
+        # landmark encoder, calibration, letter spelling) still ran for the first time on the user's first signs (spotting 0.6-0.9 s vs
+        # 0.2-0.35 s warm). A tagger pattern with sign-like onsets makes back() produce segments, at three utterance lengths. Results unused.
+        for T in (200, 120, 300):
+            kpi, sc, present = rng.uniform(0.3, 0.7, (T, 133, 2)).astype(np.float32), np.ones((T, 133), np.float32), np.ones(T, bool)
+            _, H = p._tag(kpi, sc, present)
+            fake = np.tile(np.float32([0.9, 0.05, 0.05]), (T, 1))
+            for a in range(10, T - 30, 45):
+                fake[a] = [0.02, 0.9, 0.08]; fake[a + 1:a + 28] = [0.02, 0.08, 0.9]
+            segs, _, _ = p.back(dict(kpi=kpi, sc=sc, present=present, prob=fake, H=H, f=1.0))
+            segs = p._spell(kpi, sc, H, segs, p.spot_all.get("alphabet", "en") if p.spot_all.get("alphabet", "off") != "off" else "en")
+            if p.span is not None and segs:
+                p.span(H, [(s["f0"], max(s["f1"], s["f0"] + 1)) for s in segs])
     except Exception as e:  # noqa: BLE001
         print("warm-up (utterance) skipped:", e)
 
@@ -419,7 +491,7 @@ def _start_face_fer(crops):
     if not crops or fb is None or _face_pool is None:
         return None
     try:
-        return _face_pool.submit(fb.prepare, crops, 0.0)
+        return _face_pool.submit(fb.prepare, crops, 0.0, prio=0)
     except Exception:  # noqa: BLE001
         return None
 
@@ -435,7 +507,8 @@ def _attach_face_fer(out, crops, started=None):
         try:
             res = face_branch().finish(started.result(timeout=float(os.environ.get("FACE_TIMEOUT_S", "3"))), segs)
         except Exception as e:  # noqa: BLE001  (timeout / failure = no face_fer key, exactly as _face_call)
-            logging.getLogger("sign-api").warning("face branch process failed or timed out: %s", e)
+            started.cancel()                                # not started yet → never runs (it would only delay the next calls)
+            logging.getLogger("sign-api").warning("face branch process failed or timed out: %s", type(e).__name__ if not str(e) else e)
             res = None
     else:
         res = _face_call("process", crops, segs, 0.0)
