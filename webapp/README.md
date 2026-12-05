@@ -101,7 +101,7 @@ know (nearest learned word).
 **v7.4 (camera & cards):** the camera opens in its full-sensor mode (native aspect, often 4:3 — the widest and tallest view it has, zoom at minimum) and the stage takes that shape; hands are drawn as their 21 tracked points (the model's input), no boxes; the face box shows the live expression from a trained model (face-api FaceExpressionNet on the MediaPipe face crop, ~7 ms, ≤ 7×/s; blendshape rules only if it cannot load), e.g. “😊 ยิ้ม → มีความสุข”. Result cards have a stable identity, so a word taught on one card stays on that card when new results arrive (before, the ✓ moved to the newest card).
 
 **v7.3 (after real webcam tests):** a word is shown, spoken and used in the sentence only when its calibrated P(correct) ≥ 0.8
-(`models/spotting.json` "accept_min"; 0.7 on branch pitty — same precision, ~2× more confirmed words, see pitty/TUNING_REPORT.md); others appear as **[?]** (no guessed word) — click one, pick or type the word you signed,
+(`models/spotting.json` "accept_min"; 0.7 on branch pitty — same precision, ~2× more confirmed words); others appear as **[?]** (no guessed word) — click one, pick or type the word you signed,
 and it is remembered for you. Live mode ignores movements shorter than 1.2 s / with < 0.6 s of hands up (scratching, adjusting) and
 uses the body's wrist points too, so a hand that drops out for a moment no longer ends the sentence; hand drop-outs ≤ 0.5 s are
 interpolated (`hand_gap_s`). Saved settings were reset (an earlier "full vocabulary + both alphabets" setting made it slow and
@@ -138,7 +138,7 @@ is not exposed through the gateway by default; run `docker compose exec sign-api
   node can serve the same image with `onnxruntime-gpu` and `ORT_DEVICE=cuda`.
 * Inside one container the Go front door runs `SIGN_WORKERS` Python workers (empty = auto: 1 per 6 CPUs and ≈ 3.5 GB RAM each after 4 GB
   for the rest of the stack — a 7.5 GB laptop gets 1, a 16 GB / 12-thread machine 2). More workers = more people translating at the
-  same time (measured, 3 users: throughput +22 %, p50 3.3 → 2.3 s with 2 workers; result_reporting/go_adoption_v1.md); a crashed worker is restarted while the others keep serving.
+  same time (measured, 3 users: throughput +22 %, p50 3.3 → 2.3 s with 2 workers); a crashed worker is restarted while the others keep serving.
   Results are bit-identical to the Python-only service (`scripts/latency_opt/go_front_check.py`, `go_front_tensors.py`).
 * Pose extraction runs on the user's device, so server cost per request is small (one encoder pass per utterance + a few windows).
 * Models are a mounted volume: a new bank (new words / signers) is a file swap, no rebuild.

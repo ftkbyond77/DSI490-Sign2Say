@@ -20,8 +20,6 @@ Data (S3 = source of truth, cloud_s3/ = local mirror, see cloud_s3/data_prep/SCH
 Train (encoder on one Vertex AI GPU job, everything else local):
   python main.py cloud <vertex.py args>        # upload-code / upload-data / upload-models / launch / wait / status / cleanup
   python main.py train-seq --encoder_run <dir> # tagger + span head + decoder tables on the local GPU
-  python main.py v11 seal|tiers|forms|sheets       # v11 data roles + sealed BLIND split (prompt-opt-v11 TPH 1)
-  python main.py train-v11 --run <name>        # v11 encoder runs R0–R8 (local GPU or Modal: modal_v11.py)
   python main.py train-encoder --run <name>    # Thai-only landmark encoder (modules/lmenc.py) on the local GPU (v8; v10 extractor-mixed)
 
 Build, tune, evaluate (local):
@@ -54,11 +52,7 @@ SCRIPTS = {"prep": "scripts/data_prep.py", "prep-v12": "scripts/v12_prep.py", "e
            "study-clips": "scripts/study_clips.py", "decision": "scripts/decision.py", "diagnose": "scripts/diagnose.py",
            "face-data": "scripts/face_data.py",
            "face-model": "scripts/face_model.py", "speech": "scripts/speech.py", "extractor": "scripts/extractor.py",
-           "train-encoder": "scripts/train_encoder.py", "v11": "scripts/v11.py", "train-v11": "scripts/train_v11.py",
-           "v11-hardcase": "scripts/v11_hardcase.py", "v11-decision": "scripts/v11_decision.py",
-           "train-seg-v11": "scripts/train_seg_v11.py", "v11-detector": "scripts/v11_hand_detector.py",
-           "v11-verifier": "scripts/v11_verifier.py", "v11-adapt": "scripts/v11_adapt.py",
-           "v11-report": "scripts/v11_report.py"}
+           "train-encoder": "scripts/train_encoder.py"}
 
 
 def main():

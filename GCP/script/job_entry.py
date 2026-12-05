@@ -378,25 +378,8 @@ def stage_train_encoder(a):
     log.info("done in %.1f min, best val score %.4f", (time.time() - t0) / 60, best)
 
 
-def stage_train_v11(argv):
-    """v11 (prompt-opt-v11 C8, GCP fallback of modal_v11.py): scripts/train_v11.py with the shards staged on local SSD, the pose store in
-    RAM, outputs on the GCS mount (checkpoints every 1,000 steps → resumable after a Spot preemption)."""
-    import os
-    import subprocess
-    p = argparse.ArgumentParser(); p.add_argument("--run_id"); p.add_argument("--data"); p.add_argument("--models"); p.add_argument("--stage")
-    k, rest = p.parse_known_args(argv)
-    out = os.path.join(os.environ["THAISLM_GCS"], "runs", k.run_id)
-    os.makedirs(out, exist_ok=True)
-    env = dict(os.environ, THAISLM_SHARDS=k.data, THAISLM_STORE_RAM="1", PYTHONIOENCODING="utf-8")
-    subprocess.run([sys.executable, "-m", "pip", "install", "-q", "scikit-learn==1.6.1"], check=False)
-    r = subprocess.run([sys.executable, "scripts/train_v11.py", "--out", out] + rest, env=env)
-    raise SystemExit(r.returncode)
-
-
 def main():
     global A
-    if "--stage" in sys.argv and sys.argv[sys.argv.index("--stage") + 1] == "train_v11":
-        return stage_train_v11(sys.argv[1:])
     ap = argparse.ArgumentParser()
     ap.add_argument("--stage", required=True); ap.add_argument("--run_id", default="local")
     ap.add_argument("--gcs"); ap.add_argument("--data"); ap.add_argument("--models"); ap.add_argument("--out")

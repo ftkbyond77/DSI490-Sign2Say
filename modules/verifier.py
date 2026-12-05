@@ -99,37 +99,6 @@ class Verifier:
         return None
 
 
-class RuntimeVerifier:
-    """pipeline hook: SignPipeline.verifier(seg, candidates) → chosen word or None. Reads the utterance landmarks the pipeline sets in
-    `_cur_kp` before decide(); features with the encoder the verifier was fitted on (torch, CPU)."""
-
-    def __init__(self, pkl, enc_ckpt, pipe, device="cpu"):
-        import pickle
-        from .lmenc import load_model, prep_for
-        d = pickle.load(open(pkl, "rb"))
-        self.v = Verifier(d["refs"], d["models"], d.get("n_sub", 0))
-        self.model = load_model(enc_ckpt, device); self.prep = prep_for(self.model.cfg); self.dev = device
-        self.pipe = pipe
-        self.calls = self.changed = 0
-
-    def __call__(self, seg, cands):
-        cur = getattr(self.pipe, "_cur_kp", None)
-        if cur is None:
-            return None
-        kp, sc = cur
-        f0, f1 = int(seg["f0"]), max(int(seg["f1"]), int(seg["f0"]) + 4)
-        if f1 > len(kp):
-            return None
-        import sys
-        sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parents[1] / "scripts"))
-        from v11_verifier import segfeat
-        fe = segfeat(self.model, self.prep, kp, sc, f0, min(f1, len(kp)), self.dev)
-        self.calls += 1
-        w = self.v.choose(fe, list(cands))
-        self.changed += w is not None and w != seg.get("nearest")
-        return w
-
-
 # ------------------------------------------------------------------ production path (ONNX Runtime + NumPy, no torch / sklearn)
 def export_trees(clf):
     """sklearn GradientBoostingClassifier (binary) → plain arrays"""

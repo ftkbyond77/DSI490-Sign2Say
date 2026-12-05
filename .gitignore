@@ -1,6 +1,6 @@
 # ThaiSLM — what goes to GitHub and what does not
 #
-#   IN the repo : code (modules/, scripts/, GCP/script/, webapp/), docker-compose.yml, lab.ipynb, reports (result_reporting/*.md|pdf|png),
+#   IN the repo : code (modules/, scripts/, GCP/script/, webapp/), docker-compose.yml, reports (result_reporting/ is generated on demand),
 #                 vocab/, the deployable model (models/: *.pt / *.onnx / *.npz / *.task via Git LFS — see .gitattributes), eval bank in artifacts/,
 #                 small derived files a collaborator needs to continue (calibration/spotting/grammar json, metric reports).
 #   NOT in repo : any data — raw video, poses/landmarks, feature shards, test videos, scraped metadata, secrets.

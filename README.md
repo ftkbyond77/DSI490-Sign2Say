@@ -17,7 +17,7 @@ Everything runs in Docker and opens as one site: **http://localhost:8080**.
 | `reverse-api` · `reverse-speech` | text → sign motion; speech recognition (Whisper) and English → Thai translation |
 | `autodetect` | a one-shot check on every start: CPU type, CPUs, memory, disk, missing model files, GPU or CPU voice |
 
-Developer, research and training notes: [README-dev.md](README-dev.md) · details on the web services: [webapp/README.md](webapp/README.md)
+Details on the web services: [webapp/README.md](webapp/README.md)
 
 ---
 

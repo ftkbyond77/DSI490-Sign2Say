@@ -126,7 +126,7 @@ def _real_items(name):
                 save_raw(f, extract(ROOT / "data_test" / f"{stem}.mp4"))
             out.append(dict(id=stem, raw=load_raw(f), ref=[canon(w) for w in ref], gold=None, bank="prod", video=str(ROOT / "data_test" / f"{stem}.mp4")))
         return out
-    if name == "team":          # data_test/team-drive (18 videos, 3 people; landmarks of scripts/modeling_compare.py extract)
+    if name == "team":          # data_test/team-drive (18 videos, 3 people; landmarks cached under cache/modeling_compare/)
         mc = ROOT / "cache" / "modeling_compare"
         items = read_json(mc / "team_items.json")
         for it in items:
@@ -148,7 +148,7 @@ def _real_items(name):
 
 
 def _iphone_mp4(stem, kind, out):
-    """data_test/iphone_test/**/<stem>.MOV → 25 fps H.264 (ffmpeg applies the iPhone rotation), same as lab2.ipynb."""
+    """data_test/iphone_test/**/<stem>.MOV → 25 fps H.264 (ffmpeg applies the iPhone rotation), same as the original lab."""
     import subprocess
     src = next(p for p in (ROOT / "data_test" / "iphone_test").rglob("*") if p.stem == stem and p.suffix.lower() == ".mov")
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -431,8 +431,7 @@ class Harness:
                 from modules.verifier import OnnxVerifier
                 self.pipe.verifier = OnnxVerifier(b["dir"], self.pipe)
             else:
-                from modules.verifier import RuntimeVerifier
-                self.pipe.verifier = RuntimeVerifier(ART / "runs" / vc_["enc"] / "verifier.pkl", ART / "runs" / vc_["enc"] / "encoder_best.pt", self.pipe)
+                raise FileNotFoundError(f"{b['dir']}/verifier/verifier.json missing (the research verifier was removed with the v11 training scripts)")
             self._ver_cfg = vc_
         elif not vc_:
             self.pipe.verifier, self._ver_cfg = None, None
@@ -1887,7 +1886,7 @@ def cmd_stream(a):
     """Streaming settings (modules/stream.py: step, look-ahead, stability) chosen on TUNE replays — TSL51 tagger_train sentences (1×)
     and fluent tune sentences, prepared landmarks fed frame by frame in stream time, the real compute counted — then reported on
     the 28 real videos (iPhone sentences · data_test · team-drive) against v9's settings → artifacts/reports/stream_v10.json
-    (--write: the chosen settings → models/model-v10/spotting.json "stream", read by the API's /v1/live and real-time-lab).
+    (--write: the chosen settings → models/model-v10/spotting.json "stream", read by the API's /v1/live).
     Rule: the lowest median word latency whose stream WER stays within 0.01 of the batch WER on every tune set and whose flicker is
     not above v9's settings."""
     import logging

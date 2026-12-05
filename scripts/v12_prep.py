@@ -622,7 +622,7 @@ def cmd_eda(a):
                          clips_before=len(o), clips_after=len(o) + len(n_), forms_before=fo, forms_after=fo + int(nf),
                          new_sources="|".join(sorted(set(n_.dataset))) or None, eff_signers=TW[w].get("eff_signers")))
     D = pd.DataFrame(rows)
-    out_csv = ROOT / "result_reporting" / "data_coverage_matrix_v12.csv"
+    out_csv = ROOT / "result_reporting" / "data_coverage_matrix_v12.csv"; out_csv.parent.mkdir(parents=True, exist_ok=True)
     D.to_csv(out_csv, index=False, encoding="utf-8-sig")
     bins = [-1, 1, 2, 4, 9, 999]; lab = ["<=1", "2", "3-4", "5-9", ">=10"]
     rep["signer_depth"] = dict(before=pd.cut(D.signers_before, bins, labels=lab).value_counts().sort_index().to_dict(),
