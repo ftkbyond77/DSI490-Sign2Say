@@ -1,0 +1,52 @@
+/* คลังคำ → word popup (WordSignPopup). Scoped to .wsp* so nothing else on the site changes. */
+.wsp-scrim { animation: none; transition: opacity .2s ease, visibility 0s linear 0s; }
+.wsp-scrim.off { opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .18s ease, visibility 0s linear .18s; }
+.wsp { width: min(560px, 100%); max-height: calc(100vh - 32px); overflow: auto; background: #fff; border-radius: 32px; padding: 20px 20px 16px;
+  display: flex; flex-direction: column; gap: 12px; box-shadow: 0 30px 80px -20px rgba(7, 44, 46, .45);
+  transition: transform .32s var(--ease-spring), opacity .2s ease; }
+.wsp-scrim.off .wsp { transform: translateY(16px) scale(.96); opacity: 0; transition: transform .18s ease, opacity .18s ease; }
+
+.wsp-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 2px 4px 0; }
+.wsp-title { display: flex; flex-direction: column; gap: 0; min-width: 0; }
+.wsp-title small { font-size: 13px; color: var(--ink-3); }
+.wsp-title h2 { font-size: 34px; line-height: 1.25; color: var(--teal-800); overflow-wrap: anywhere; animation: pop .3s var(--ease-spring) both; }
+.wsp-x { flex: none; width: 42px; height: 42px; border: none; border-radius: 14px; background: var(--teal-50); color: var(--teal-800); display: grid; place-items: center;
+  transition: background-color .15s, transform .15s; }
+.wsp-x:hover { background: var(--teal-100); transform: rotate(90deg); }
+
+.wsp .stage { height: clamp(300px, calc(100vh - 290px), 480px); border-radius: 24px; box-shadow: none; }
+.wsp:not(.multi) .cur-sign { display: none; }          /* one sign: the title already names it */
+.wsp .cur-sign b { font-size: 26px; padding: 2px 14px; }
+.wsp-busy { position: absolute; left: 0; right: 0; bottom: 18px; margin: 0 auto; width: fit-content; z-index: 3; display: flex; align-items: center; gap: 10px;
+  padding: 9px 16px; border-radius: 999px; background: rgba(255, 255, 255, .92); color: var(--teal-800); font-size: 14px; animation: rise .3s var(--ease-out) both; }
+.wsp-busy .spinner { width: 18px; height: 18px; border-width: 3px; }
+.wsp-err { position: absolute; left: 16px; right: 16px; bottom: 16px; z-index: 3; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: center;
+  padding: 10px 14px; border-radius: 18px; background: #fff; color: var(--rose-800); font-size: 14px; text-align: center; animation: rise .3s var(--ease-out) both; }
+.wsp-err button { border: none; border-radius: 999px; padding: 6px 14px; background: var(--teal-800); color: #fff; font-weight: 600; font-size: 14px; }
+
+.wsp-note { margin: 0; padding: 8px 12px; border-radius: 12px; background: var(--teal-50); color: var(--ink-2); font-size: 14px; }
+.wsp-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.wsp-play { display: flex; align-items: center; gap: 10px; }
+.wsp-play .play:disabled, .wsp-again:disabled { opacity: .45; cursor: default; transform: none; }
+.wsp-again { display: inline-flex; align-items: center; gap: 8px; height: 52px; padding: 0 20px; border-radius: 999px; border: 2px solid var(--teal-200); background: #fff;
+  color: var(--teal-800); font-weight: 600; font-size: 16px; transition: transform .15s var(--ease-out), background-color .15s; }
+.wsp-again:hover:not(:disabled) { background: var(--teal-50); transform: translateY(-1px); }
+.wsp-nav { width: 46px; height: 46px; flex: none; border: none; border-radius: 999px; background: var(--teal-50); color: var(--teal-800); display: grid; place-items: center;
+  transition: background-color .15s, transform .15s; }
+.wsp-nav:hover:not(:disabled) { background: var(--teal-100); }
+.wsp-nav:disabled { opacity: .35; cursor: default; }
+.wsp-hint { margin: 0; text-align: center; font-size: 12px; color: var(--ink-4); }
+
+/* the chip of the word that is open */
+.word-grid a.on { background: var(--teal-800); color: #fff; }
+
+@media (max-width: 640px) {
+  .wsp-scrim.center { align-items: flex-end; padding: 0; }
+  .wsp { width: 100%; border-radius: 28px 28px 0 0; padding: 16px 16px 14px; max-height: 100vh; }
+  .wsp-scrim.off .wsp { transform: translateY(40px); }
+  .wsp .stage { height: min(56vh, 440px); min-height: 260px; }
+  .wsp-title h2 { font-size: 28px; }
+  .wsp-hint { display: none; }
+  .wsp-again { padding: 0 16px; }
+}
+@media (prefers-reduced-motion: reduce) { .wsp, .wsp-scrim, .wsp-title h2 { transition: none; animation: none; } }
