@@ -23,7 +23,7 @@ Browsers give the camera only to `https://` pages (or `localhost`), so the gatew
 
 ```powershell
 python scripts/lan_https.py                                                    # once (again when the PC's IP changes)
-docker compose -f docker-compose.yml -f docker-compose.lan-https.yml up -d gateway
+docker compose -f docker-compose.yml -f docker-compose-override/lan-https.yml up -d gateway
 ```
 * Phone, once: open `http://<PC IP>:8080/lan-ca.crt` and trust it — iPhone: Settings → General → VPN & Device Management → install;
   then Settings → General → About → Certificate Trust Settings → turn on "ThaiSLM LAN test CA". Android: Settings → Security →

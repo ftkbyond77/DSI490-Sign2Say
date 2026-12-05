@@ -1,6 +1,7 @@
 # ThaiSLM tts service — speech v4 (models/Speech-model-v4-TTS, mounted read-only; v3 works too): the fine-tuned ThonburianTTS (F5-TTS) voice on an NVIDIA GPU
-# (docker-compose.yml reserves one), with MMS-TTS Thai (VITS, CPU, baked in) as the fallback voice when there is no GPU
-# (docker compose -f docker-compose.yml -f docker-compose.cpu.yml up) or when a GPU request fails.
+# (docker-compose-override/gpu.yml reserves one and selects this file; ./start.sh adds it automatically when Docker can reach an NVIDIA GPU),
+# with MMS-TTS Thai (VITS, CPU, baked in) as the fallback voice when a GPU request fails. Machines without an NVIDIA GPU (Macs, ARM, CPU-only)
+# build webapp/tts/Dockerfile.cpu instead (same app, same MMS voice, native on any architecture).
 FROM pytorch/pytorch:2.7.0-cuda12.8-cudnn9-runtime
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 HF_HOME=/app/hf SPEECH_MODEL=/app/speech-model
 RUN apt-get update && apt-get install -y --no-install-recommends curl libsndfile1 ffmpeg && rm -rf /var/lib/apt/lists/*
@@ -22,8 +23,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev &
 COPY modules/__init__.py modules/tts.py modules/utils.py modules/model_sync.py /app/modules/
 COPY webapp/tts/app.py webapp/tts/text_emotion.py /app/
 # emotion voice mix (TTS-Lab/emo_ref): per-emotion method + 16 reference clips from THAI-SER (CC BY-SA 4.0, airesearch/thai-ser); SPEECH_MIX=0 turns it off
-COPY TTS-Lab/emo_ref/speech_mix.py TTS-Lab/emo_ref/policy.json TTS-Lab/emo_ref/refs_final.csv /app/mix/
-COPY TTS-Lab/emo_ref/refs_final /app/mix/refs_final
+# (.dockerignore lets only those files through; the folder is copied as a whole so a fresh clone without the local-only clips still builds)
+COPY TTS-Lab/emo_ref /app/mix
 ENV SPEECH_MIX_DIR=/app/mix
 EXPOSE 8001
 # ready = model copied/verified on the cache volume, loaded and warmed (/health/live answers from the first second)

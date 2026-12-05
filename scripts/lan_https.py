@@ -4,7 +4,7 @@ certificate for this PC's LAN addresses, into cache/lan-https/ (git-ignored; the
 
   python scripts/lan_https.py                 # auto-detects the LAN IPv4 addresses (+ localhost); re-run when the PC's IP changes
   python scripts/lan_https.py --ip 192.168.2.37
-  docker compose -f docker-compose.yml -f docker-compose.lan-https.yml up -d gateway
+  docker compose -f docker-compose.yml -f docker-compose-override/lan-https.yml up -d gateway
       → https://<IP>:8443/m/ (phone app, web build) · https://<IP>:8443/ (web) · the CA for the phone: http://<IP>:8080/lan-ca.crt
 
 Phone, once: download lan-ca.crt and trust it (iPhone: Settings → General → VPN & Device Management → install the profile, then

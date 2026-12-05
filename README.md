@@ -1,210 +1,204 @@
-# ThaiSLM — Thai Sign Language → Thai text → speech
+# ThaiSLM — Thai Sign Language ↔ Thai text & speech
 
-A pose-based Thai Sign Language (TSL) translator for real video and a live camera: it finds where signing happens, spots each
-sign, names it from a daily-conversation vocabulary (or the full ~10k-concept dictionary), says how sure it is, lets a language
-layer write a Thai sentence from the evidence (never beyond it) — and speaks it.
-Results: `result_reporting/result_v7.md` · file map: `result_reporting/file_structure.pdf` · lab: `lab.ipynb`.
+ThaiSLM translates in both directions in one web app:
 
+* **Sign → text → speech:** the browser camera tracks the body, hands and face (MediaPipe). The server spots each sign, writes a Thai
+  sentence and speaks it in a male or female voice, with the emotion read from the signer's face.
+* **Text / speech → sign:** you type or say Thai or English text and a 3D avatar signs it, using a library of recorded signs.
 
-## v10 — diagnosis · extractor study · real-time · natural speech (prompt_14)
+Everything runs in Docker and opens as one site: **http://localhost:8080**.
 
-Report: `result_reporting/result_v10.md` (+ pdf) · labs: `lab4.ipynb` (results computed live), `real-time-lab.ipynb` (camera → sign /
-face / speech, tier A/B) · models: `models/model-v10/` (forward, Docker default) · `models/face-model/` · `models/speech-model-v2/`.
-Every setting chosen on tune data; automatic release gate `python main.py decision gate` (tolerance from v9's bootstrap); $0 cloud.
-* **Recognition = v9, on purpose.** The v10 candidate (extractor-averaged bank + re-tuned decision layer) won on tune but failed the
-  release gate on the held-out test sets twice (coverage, calibration, TSL51 2×, fluent sentences) → not shipped, kept opt-in
-  as `v10x` in `artifacts/v10_experimental/`. `models/model-v10` recognises byte-for-byte like v9 and passes the gate.
-* **Diagnosis** (`python main.py diagnose deep`): low hand visibility explains ≤ 3 % of errors (AUC 0.52); the driver is bank depth
-  (words with ≤ 2 example clips: 74 % wrong) and the signer gap, not the extractor.
-* **Extractor study** (`python main.py extractor …`, `modules/wholebody.py`): RTMW-X fails both the Pose Quality Gate (fingers more
-  distorted, blinded visual check MediaPipe 50 % vs RTMW 41 %) and the Recognition Quality Gate (encoders trained per extractor: MediaPipe
-  wins 4/5 sets) → MediaPipe stays tier B default; RTMW-X fp16 + tracking (35 fps on an RTX 2050) is the optional tier A.
-* **Real-time**: `/v1/live` WebSocket in the sign API, used by the web's live mode (`/sign/live`, `/sign`): words appear while signing
-  (confirmed white, unsure `[?]`, still-changing faded; `?stream=0` turns it off), streaming settings chosen on tune
-  (`spotting.json` `"stream"`), `real-time-lab.ipynb`.
-* **Speech v2** (`models/speech-model-v2`): an unread sign becomes a human hesitation ("ฉัน… อืม… พ่อ"), never a guessed word
-  (0 guessed words in 48 cases); `/tts/v1/speak_plan`; CPU voice fallback. Face: v1 kept (no v2 candidate better on every metric).
-* **Speech v4** (`models/Speech-model-v4-TTS`, dev + report in `TTS-Lab/`; v3 stays in `models/Speech-model-v3-TTS` as the rollback): ThonburianTTS (F5-TTS)
-  fine-tuned again — youthful male / female voices whose first word is kept, **7 emotions** (FER2013 classes; the face model's emotion is voiced subtly,
-  neutral = no expression) and **~2x lower latency** (16 steps). The `tts` service (GPU; MMS CPU voice = fallback) says exactly what the screen shows at the
-  chosen threshold (0 = every word, 0.50 / 0.80 = only words at or above it; a sign below it = a natural pause / soft hum "…", never a guessed word);
-  **Male / Female** voice button top right (default male). `POST /tts/v1/speak {text | pieces, voice, emotion?, intensity?, speed?, gap_s?}`.
-  The sign-api returns the text first and the web fetches the audio (`TTS_DEFER=0` restores v3's attached audio).
-  Rollback: `SPEECH_MODEL_DIR=./models/Speech-model-v3-TTS docker compose up`. No GPU: `docker compose -f docker-compose.yml -f docker-compose.cpu.yml up --build`.
-* Rollback: `THAISLM_MODELS_DIR=./models/model-v9 docker compose up`.
+| service | what it does |
+|---|---|
+| `gateway` | nginx: the only public port (8080). It routes to the services below and shows a "starting" message until each one is ready |
+| `web` | Next.js front end for both directions (camera + MediaPipe in the browser, the 3D avatar) |
+| `sign-api` | sign recognition (Go front door, Python + ONNX Runtime workers). It sizes its own worker count to the machine's memory and CPUs |
+| `tts` | Thai speech. On an NVIDIA GPU: the v4 voice (7 emotions). Without one: the MMS Thai voice on the CPU |
+| `reverse-api` · `reverse-speech` | text → sign motion; speech recognition (Whisper) and English → Thai translation |
+| `autodetect` | a one-shot check on every start: CPU type, CPUs, memory, disk, missing model files, GPU or CPU voice |
 
-## v9 — recognition · calibration · face emotion · speech (prompt_13)
+Developer, research and training notes: [README-dev.md](README-dev.md) · details on the web services: [webapp/README.md](webapp/README.md)
 
-Report: `result_reporting/result_v9.md` (+ pdf) · lab: `lab3.ipynb` · models: `models/model-v9/` (forward; rollback since v10) ·
-`models/face-model/` · `models/speech-model-v1/`. All settings chosen on tune data (`python main.py decision tune --start v8.1`); $0 cloud.
-* **Diagnosis first** (`python main.py diagnose ledger`): TSL51 errors are recognition, not segmentation (perfect naming on the current
-  segments → WER 0.065; perfect segments with the current reader → 0.26).
-* **Second recogniser**: the Thai-only landmark encoder (`onnx/lmenc.onnx`, `lm_bank.npz`) fused with Uni-Sign + hand cue; grammar
-  re-rank off; isotonic calibration, τ_accept 0.92 → 0.88 (accepted precision ≥ 0.90 on every tune set); lone letters 0.95 / 0.7 after
-  "ชื่อ"; enrolled users (personal bank) run with the v8.1 settings (they win there).
-* Held-out WER v8.1 → v9: TSL51 1× / 1.5× / 2× 0.309 / 0.284 / 0.292 → **0.296 / 0.263 / 0.274** · unseen-signer words 0.257 → **0.243**
-  · fluent 0.411 → **0.378** · iPhone sentences 0.126 → **0.097** · team-drive per performance 0.550 → **0.508**; accepted words ×1.5–2.
-  Enrolled signer (own word clips in the bank): TSL51 **0.119 / 0.109 / 0.137**.
-* **Face emotion** (`modules/face_model.py`): 7 emotions from MediaPipe blendshapes, RAVDESS + neutral signing, explained in Thai,
-  fused with the signed words and signing energy → `result.face.affect`, API `face.affect`.
-* **Speech v1** (`modules/speech.py`, speech env `D:/SLM-labs/envs/speech`): F5-TTS-THAI cloned from emotion references (ElevenLabs
-  teacher) — CER 0.06 % vs 8.2 % (old voice), needs a GPU; Qwen3-ASR-0.6B (LoRA tried, not default: hurts real speech).
-* **Streaming** (`modules/stream.py`): partial → confirmed words while signing, compute counted.
+---
 
-## v8.1 — recognition (prompt_12): hand-shape cue, automatic fingerspelling, จีน / ประเทศ
+## Before you start (all systems)
 
-Report: `result_reporting/result_v8-1.md` (+ pdf) · lab: `lab2.ipynb` → "2. After Tuning". Models unchanged; CPU only ($0); every setting chosen
-on tune data with `python main.py decision hands | tune --write | report | figures`; v8 settings kept in `artifacts/baselines/v8/` (rollback).
-* **Hand-shape cue** (`modules/handshape.py`, `models/hand_bank.npz`): finger angles, palm direction, hand place and motion of each segment
-  vs every bank clip (metric learned on training signers), fused with the encoder's reading of the whole segment — ฉัน/ชอบ, ชื่อ/เพื่อน now right.
-* **Fingerspelling always on** (English A–Z, `spotting.json` `"alphabet": "en"`; 0 inserted letters on 783 tune utterances); **จีน, ประเทศ**
-  added; 61 sign **variants** (school / politeness styles) read as their word; split test for fluent signing; grammar re-rank guarded.
-* Held-out TSL51 test WER 1× / 1.5× / 2×: 0.394 / 0.364 / 0.376 → **0.309 / 0.284 / 0.292** (Recall@1 1× 0.61 → 0.70); unseen-signer words
-  0.295 → **0.253**; fluent sentences 0.448 → **0.397**; iPhone sentences 0.283 → **0.126**. Trade-offs: ECE 0.04 → 0.06, fewer accepted words at 1.5×/2×.
-
-## v8 — decision layer (prompt_11): split signs, calibrated confidence, Accept / Uncertain / Reject
-
-Report: `result_reporting/result_v8.md` (+ pdf) · lab: `lab2.ipynb` → "Phase 2 — Optimized". Encoder / tagger / bank unchanged; tuned on tune
-data only with `python main.py decision cache | tune --write | report | figures` (CPU, $0).
-* **Split-sign merge** (`decode.merge_split`): a small model gives P(same sign) for neighbouring segments (tagger begin/rest at the cut,
-  hand-speed dip, lengths, the union read as one piece) — "แมว → กิน แมว" becomes one sign. Held-out word clips: count error 0.171 → 0.083.
-* **Calibrated confidence**: temperature-scaled top-1/top-2 probabilities + P(correct) with 13 features (incl. each word's reliability
-  in the bank, `models/class_prior.npz`); ECE on test 0.14 → 0.04, correct words get higher P.
-* **Three states** (`decode.decide`): Accept P ≥ 0.90 · Uncertain "อาจหมายถึง …" · Reject P < 0.25 "ไม่สามารถรู้จำได้", with a reason per segment.
-* Held-out TSL51 test WER 1× / 1.5× / 2×: 0.432 / 0.374 / 0.386 → **0.394 / 0.364 / 0.376**; accepted precision 0.82 → 0.97 (1×);
-  iPhone sentences 0.311 → 0.283; fluent synthetic sentences 0.435 → 0.448 (the trade-off).
-
-## v7.2 — after the first live tests
-
-* **Fingerspelling** A–Z (the one-handed manual alphabet Thai deaf schools teach) and Thai ก–ฮ + 7 vowels: `models/fingerspell.npz`
-  + `models/letters_bank.npz`. Held-out people: English 83.8 % top-1 / 95.7 % top-3, Thai 92.7 % / 98.0 %. Automatic in sentences
-  (settings chosen so word sentences get no letters: `models/spotting.json` "spell") or the web's "🔤 สะกดอย่างเดียว" button.
-  Consecutive letters become one name ("JACK"); speech reads them by Thai letter names.
-* **Personal sign memory** ("ท่าของฉัน"): confirming a word / letter on a result card remembers that user's way of signing it
-  (browser only; one averaged prototype per word). Unseen signer, TSL51 test sentences: recall 0.65 → 0.80, accepted errors 14 → 12.
-* **Web**: speech for uncertain readings (setting), Web-Audio playback that live mode can use, GPU → GPU+CPU → CPU MediaPipe fallback,
-  automatic exposure / white balance / sharpening, a face box with live emotion (face not covered), real progress bar, the utterance
-  sent during the pause (results ready when the pause ends), no LLM wait when every sign is confident.
-* **Data**: +40 YouTube word clips; 32 clips of a channel whose signer looks like a data_test person were removed from both banks.
-* Non-regression (TSL51 test sentences, same harness): recall 0.642 → 0.647, accepted errors 15 → 15, WER 0.446 → 0.450 with letters
-  on (3 uncertain lone letters in 126 sentences) / 0.444 with letters off. data_test unchanged (R@1 0.41, R@5 0.73).
-* New steps: `python main.py letters …`, `train-letters`, `study-clips` (letter settings: since v8.1 chosen by `decision tune`), `eval bank_add`, `harvest discover --words …`.
-
-## Reverse part — text / speech → Thai Sign Language avatar
-
-everse_text2sign/\ (own README inside): Thai / English text or speech → TSL structure → motion from the recorded-sign library → 3D avatar.
-\docker compose up --build\ also starts it at **http://localhost:8081** (everse-web\ · everse-api\ · everse-speech\); the forward demo stays at :8080.
-Forward (\modules/\, \webapp/\, \models/\) and reverse share nothing at run time; branch \pitty\ is the forward base.
-
-## Start here
-
-```bash
-docker compose up --build                            # web demo → http://localhost:8080 (camera, live mode, speech)
-```
-```bash
-conda activate hugging                               # Python 3.10, see requirements.txt
-git lfs install && git lfs pull                      # model weights are in Git LFS
-python main.py infer --video path/to/video.mp4       # translate a video with models/model-v10/ (ONNX Runtime; --backend torch for the GPU)
-python main.py test                                  # data_test/ end-to-end from the raw videos + scores
-jupyter lab lab4.ipynb                               # v10 results (computed live) · real-time-lab.ipynb = camera → sign / face / speech
-```
-`python main.py` with no arguments lists every command.
-
-## Repository map
-
-| path | what | in git |
+| need | minimum | recommended |
 |---|---|---|
-| `main.py` | the only CLI entry point (infer · test · data · prep · extract · harvest · cloud · train-seq · eval · export-onnx) | ✓ |
-| `docker-compose.yml`, `webapp/` | web demo: `web` (Next.js) · `sign-api` (FastAPI + ONNX Runtime, WebSocket `/v1/live` streaming) · `tts` (speech v2: plan + hesitation fillers, MMS-TTS on CPU; `tts-gpu` F5 with `--profile gpu`) · `gateway` (nginx) — see `webapp/README.md` | ✓ |
-| `models/` | **the forward models**, one complete model folder each: `model-v10/` (main, default `MODEL`, Docker) · `model-v9/` (rollback) · `archive/` (Jack = v8.1, Boom, Pitty); + `face-model/` (face emotion) · `speech-model-v2/` (voice + hesitation fillers) · `speech-model-v1/` | ✓ (LFS) |
-| `modules/` | library (see below) | ✓ |
-| `scripts/` | pipeline steps: `data_prep.py` · `extract_mp.py` · `harvest_words.py` · `eval.py` · `export_onnx.py` · `infer.py` · `make_lab.py` · `s3_sync.py` · `md_to_pdf.py` · `pretrained.py` · `collect/` (v4 raw-data harvester) | ✓ |
-| `GCP/script/` | Vertex AI: `vertex.py` (upload · load-balanced launch · wait · **cleanup**) · `job_entry.py` (training stages) | ✓ |
-| `GCP/result/` | one json per GPU job: machine, region, minutes, estimated cost | ✓ |
-| `artifacts/` | `pretrained/` (Uni-Sign base, rebuilt by `python main.py pretrained`) · `eval/` (train-only bank) · `runs/<run>/` (metrics, histories) · `reports/` (evaluation json) | ✓ (no per-clip data) |
-| `vocab/` | `daily_conversation.json` (target vocabulary) · `vocab.csv` · `daily_conversation_depth.csv` | ✓ |
-| `result_reporting/` | reports (`result_vN`, `architecture_vN`, `latent_space_vN`, `file_structure`, md + pdf), figures, `inference/` outputs | ✓ (no video frames) |
-| `cloud_s3/` | local mirror of the S3 data lake: `raw_data/` · `data_prep/` · `agent_data/` (harvested by v7) | ✗ (data) |
-| `data_test/` | 5 real-world test videos — never used for training or tuning | ✗ |
-| `cache/` | local scratch (MediaPipe of data_test, self-test videos, logs) | ✗ |
+| Docker | Docker Desktop (Windows / macOS) or Docker Engine + Compose v2 (Linux) | latest |
+| Memory given to Docker | 6 GB | 10 GB or more (more memory → more users at once) |
+| Free disk | 10 GB (CPU) / 25 GB (NVIDIA GPU) | |
+| Git + Git LFS | the model files are stored in Git LFS | |
+| GPU | not needed | an NVIDIA GPU makes the voice faster and more expressive |
 
-`modules/`: `mediapipe_pose` (the extractor) · `schema` (Standard Schema, handedness) · `parts` (encoder input) · `encoder` / `unisign`
-(sign encoder + training data) · `sequence` (tagger, synthesis, sequence stage) · `segment` (kinematics, windows) · `spanhead`
-(one-pass spotting) · `runtime` (ONNX / PyTorch back-ends, bank) · `decode` (decoder, calibration, filters) · `pipeline` (end to end)
-· `face` (blendshape cues) · `language` (evidence-guarded sentence) · `grammar` (TSL word order) · `tts` · `lexicon` · `identity`
-(signer faces, data prep only) · `utils` · `env`.
-
-## Data (S3 is the source of truth)
-
-`s3://dsi490-lake-signdata/` (ap-southeast-1), SSO profile in `.env` (`AWS_PROFILE`; `aws sso login --profile …` when it expires).
+Get the code and the models (once):
 
 ```bash
-python main.py data pull data_prep          # prepared data: Standard-Schema poses (MediaPipe + RTMW) + manifest + shards
-python main.py data pull raw_data           # raw videos / landmarks (only to rebuild data_prep)
+git clone https://github.com/ftkbyond77/DSI490-Sign2Say.git
+cd DSI490-Sign2Say
+git lfs install
+git lfs pull
 ```
-v7 adds `agent_data/` (YouTube single-word lessons harvested for daily-conversation words: videos, annotations, QC) — pushed by
-the project owner (see result_v7 §"S3 commands").
 
-## Training (one GPU job, everything else local)
+### The rule, on every system: the first time, run the start script
+
+| | Windows | macOS / Linux |
+|---|---|---|
+| **first time on this machine** (after clone) | `./start.sh` (in Git Bash) | `./start.sh` |
+| **every time after that** | `docker compose up --build` (or the start script again; both are fine) | same |
+
+The start script checks what Docker can use on this machine: an NVIDIA GPU or not, the CPU type (Intel / AMD or ARM / Apple Silicon),
+CPUs, memory and disk. It saves the result in `docker-compose.override.yml` (per machine, not committed), then builds and starts.
+Docker Compose reads that file by itself, so from then on a plain `docker compose up --build` uses the saved setup. Running the start
+script again is harmless: it checks again and rewrites the file (do it after changing the GPU or Docker's memory).
+
+Docker Compose cannot run this check by itself: it has no "use a GPU if there is one" setting, and asking for a GPU that is missing stops
+the whole stack. If you skip the start script, the stack still runs, with the CPU voice, and prints `FIRST RUN ON THIS MACHINE?`.
+
+---
+
+## Windows
+
+1. Install **Docker Desktop** and keep its default WSL 2 engine. Start it.
+2. *(Optional, NVIDIA GPU)* Install the current NVIDIA Windows driver. Docker Desktop passes the GPU through WSL 2, so nothing else is needed.
+3. *(Optional)* Give Docker more memory: Docker Desktop → Settings → Resources (with WSL 2 this is the `memory=` line in `%UserProfile%\.wslconfig`).
+4. In the repository folder:
+
+```powershell
+./start.sh
+```
+
+Run it in **Git Bash**, which comes with Git for Windows (the same install that gives you `git` and `git lfs`): right-click the
+repository folder → *Open Git Bash here*, or double-click `start.sh`. WSL also works: run `./start.sh` inside your WSL distro with Docker
+Desktop's WSL integration turned on. In PowerShell or cmd, type `& "C:\Program Files\Gitinash.exe" start.sh`. A plain `bash` there may
+open WSL instead.
+
+Open **http://localhost:8080**.
+
+---
+
+## macOS (Apple Silicon M1–M4 and Intel)
+
+1. Install **Docker Desktop for Mac** (pick the Apple Silicon or the Intel build). Start it.
+2. Docker Desktop → Settings → Resources → set **Memory to 8 GB or more** (the default is often too low).
+3. In the repository folder:
 
 ```bash
-python main.py prep shards                                            # cloud_s3/data_prep/shards (MediaPipe + RTMW views + harvested)
-python main.py cloud upload-code --tag v7 && python main.py cloud upload-data && python main.py cloud upload-models
-python main.py cloud launch --tag v7 --stage train_encoder --hours 1.2 --args "--steps 3600 --eval_every 400"
-python main.py train-seq --encoder_run artifacts/runs/<encoder_run>   # tagger + span head + decoder tables (local GPU)
-python main.py eval build --run <encoder_run> --seq <sequence_run> && python main.py eval grammar && python main.py eval spot --seq <sequence_run>
-python main.py eval isolated --run <encoder_run> --v6 && python main.py test && python main.py eval selftest --make
-python main.py export-onnx && python scripts/make_lab.py --execute
-python main.py cloud cleanup                                          # empty the bucket, delete every job, check nothing bills
+./start.sh
 ```
 
-## Principles kept in every version
+Open **http://localhost:8080**.
 
-* **No guessing:** every detected sign is reported as `word` (accepted) / `word?` (uncertain) / `[?] ≈ nearest`; hand transitions
-  are labelled `transition`; the sentence layer may only use a segment's candidates and a deterministic evidence guard withholds
-  unsupported sentences.
-* **Honest evaluation:** held-out *signers* for isolated signs, held-out *sentence templates* for continuous signing, tuning only
-  on tune data (out-of-fold tagger outputs); `data_test/` and the self-made sentence videos are only run and scored.
-* **One extractor everywhere (v7):** MediaPipe Holistic for the training data, the server and the browser.
+* The images are built natively for ARM on Apple Silicon (no emulation).
+* Docker on a Mac cannot use the Apple GPU (Metal), so the voice is the MMS Thai voice on the CPU. Everything else works the same as on
+  other systems. Sign recognition, the face model and text → sign run on the CPU on every system, and the camera tracking runs in your
+  browser, which does use the Mac GPU. To try the v4 voice (emotions), run it outside Docker on the Mac CPU: `TTS-Lab/run_tts_native.sh`,
+  then `./start.sh --native-tts`. It is slow: about 20 s per new sentence.
 
-## Licensing
+---
 
-Raw data came from public endpoints for research. th-sl.com (NADT) carries an explicit AI-training rights reservation; its use
-here was approved by the project owner for research only. YouTube clips (v4 and v7 harvest) remain the publishers' — research
-use only. Redistribution or release of models trained on these sources is a separate conversation with each rights holder.
+## Linux (Ubuntu, Debian, Fedora, …; x86-64 or ARM64)
 
-
-## Mac first; cloud only for heavy training
-
-Local commands never launch a cloud job automatically. PyTorch helpers choose CUDA
-when available, otherwise Apple MPS, otherwise CPU. Set `DEVICE=cpu` to force CPU
-if an operation is unsupported on MPS. ONNX web inference stays on CPU; Docker on
-Mac does not expose Apple MPS, so run Python natively for MPS acceleration.
-Install native macOS PyTorch in your Python environment (`pip install torch`), then
-the project dependencies. The default requirements now use CPU ONNX Runtime.
+1. Install **Docker Engine** and the **Compose v2 plugin** (`docker compose version` should work). Let your user run Docker without `sudo`:
+   `sudo usermod -aG docker $USER`, then log out and back in.
+2. *(Optional, NVIDIA GPU)* Install the NVIDIA driver and the **NVIDIA Container Toolkit**:
+   `sudo apt install nvidia-container-toolkit && sudo nvidia-ctk runtime configure --runtime=docker && sudo systemctl restart docker`
+3. In the repository folder:
 
 ```bash
-# Local sequence training (requires prepared shards and complete encoder run)
-python main.py train-seq --encoder_run artifacts/runs/<run> --out artifacts/runs/seq-local-mac
-# Explicit CPU fallback
-python main.py train-seq --encoder_run artifacts/runs/<run> --device cpu
-# Build/tune use the same local device selection
-DEVICE=cpu python main.py eval build --run <run> --seq seq-local-mac
-# Torch inference on Apple GPU; ONNX remains the default CPU backend
-python main.py infer --video clip.mp4 --backend torch --device mps
-# A small local encoder experiment (no cloud job)
-python GCP/script/job_entry.py --stage train_encoder --device auto --steps 20 --eval_every 10 --out artifacts/runs/enc-local-smoke
+./start.sh
 ```
 
-Non-CUDA training defaults to 0 data-loader workers, P=8 and embedding batches of
-16; explicit CLI values override these. CUDA keeps the original 10 / 48 / 384
-settings. CPU/MPS use FP32; CUDA uses BF16 only when the GPU supports it. A request
-for unavailable hardware fails with a clear error instead of silently changing it.
-MPS operator coverage and available memory still need checking with your datasets;
-use CPU or smaller batches if needed. Existing browser personal-sign embeddings
-must be regenerated when changing the encoder.
+Open **http://localhost:8080** (from another computer: `http://<server IP>:8080`).
 
-Use the explicit `cloud` commands only for heavy training. GPU prices and the
-cheapest machine depend on region, availability and runtime: the existing
-multi-region launcher has not been changed into an automatic cheapest-GPU picker.
-Set a bounded `--hours`, fetch the results, and inspect running jobs afterwards.
+---
+
+## What you will see on the first start (all systems)
+
+1. `[thaislm] …` lines: what was detected. For example `NVIDIA GPU -> tts on the GPU (CUDA image), amd64, 12 CPUs, 7.4 GiB`, or on a
+   Mac `no NVIDIA GPU for Docker -> tts CPU voice image, arm64, …`. Any `WARNING:` line says what to fix (memory, disk, Git LFS).
+2. The images are built. The first time this takes about **10–30 minutes**, depending on the machine and the network. Later starts reuse
+   the built images and take seconds to a minute.
+3. The services start. `autodetect` prints its check and exits (`exited with code 0` is normal). The others keep running.
+4. Open **http://localhost:8080** as soon as `web` is up. A feature whose service is still loading shows "starting" and switches on
+   by itself. On a GPU the voice is ready after about 1–2 minutes.
+
+Check that everything is up (in a second terminal, in the repository folder):
+
+```bash
+docker compose ps          # every service "running" / "healthy"; autodetect "exited (0)"
+```
+
+| URL | service |
+|---|---|
+| http://localhost:8080 | the web app (everything goes through this one port) |
+| http://localhost:8080/api/v1/health | sign recognition: `{"ok": true, …}` |
+| http://localhost:8080/tts/health/ready | voice: `{"ok": true, …}` once loaded (`503 starting` before that) |
+
+---
+
+## Using the app
+
+Open **http://localhost:8080** in Chrome, Edge or Safari, and allow the camera (and the microphone for speech input).
+
+| page | what you do there |
+|---|---|
+| `/` home | choose a direction, or the two-person room, and read the short how-to |
+| `/sign` sign → text | sign in front of the camera. Choose **live** mode (continuous) or **record** (start / stop). You get the words, the Thai sentence, the voice and the face emotion. Tap a `[?]` word to teach it. **Settings** has the threshold, the voice (male / female) and the other options |
+| `/sign/live` | the same in full screen with a large caption, the history and a reply box (the avatar answers in a small window) |
+| `/video` | translate a video file instead of the camera |
+| `/text` text → sign | type or speak Thai / English. The 3D avatar signs it, with a timeline, speed control and a choice of characters |
+| `/chat` | conversation between two people: the signer uses the camera, and the other person types or speaks and the avatar signs it back |
+| `/vocab`, `/my-signs` | the vocabulary the system can read (tap a word to see it signed), and your own saved signs |
+| `/m/` | the mobile web app (only after `cd flutter && flutter build web --base-href /m/`) |
+
+For best results, keep your upper body and both hands in the frame, with even light and a plain background.
+
+Phones and tablets on the same Wi-Fi can open `http://<PC IP>:8080`. Phone browsers give the camera only to HTTPS pages, so for the
+camera use `--lan` (see below).
+
+---
+
+## Everyday use (all systems)
+
+| task | command (Windows: in Git Bash) |
+|---|---|
+| start, run in the background | `./start.sh -d` |
+| start after the first run | `docker compose up --build` (or `./start.sh` again: it re-checks the machine, harmless) |
+| stop | `docker compose down` |
+| follow the logs | `docker compose logs -f` (one service: `docker compose logs -f tts`) |
+| update | `git pull && git lfs pull`, then `./start.sh -d` |
+| restart one service | `docker compose restart tts` |
+| remove everything (images, cache volumes) | `docker compose down --rmi local -v` (the next start rebuilds from scratch) |
+| check the machine only (no start) | `./start.sh --detect` |
+| force the CPU voice / force the GPU | `THAISLM_GPU=0 ./start.sh` / `THAISLM_GPU=1 ./start.sh` |
+| phones on the local network (camera needs HTTPS) | `python scripts/lan_https.py` once, then `./start.sh --lan` → `https://<PC IP>:8443` |
+| more people at once | `SIGN_WORKERS=3 ./start.sh -d` (normally chosen from memory), or `docker compose up -d --scale sign-api=2` |
+
+**Settings** go in a `.env` file in the repository root. Values you set there, or in the shell, always take priority over the detected ones.
+
+* `OPENAI_API_KEY=…` turns on the LLM sentence layer. Without it, sentences are built by rules.
+* `THAISLM_MODELS_DIR=./models/model-v10` rolls back the sign model.
+* `SPEECH_MODEL_DIR=./models/Speech-model-v3-TTS` rolls back the voice.
+
+The first start takes a while: the images are built, and the voice loads in about 1–2 minutes on a GPU. The site opens as soon as `web`
+is up, and each feature switches on by itself when its service is ready.
+
+---
+
+## Troubleshooting
+
+| message / symptom | fix |
+|---|---|
+| `could not select device driver "nvidia" with capabilities: [[gpu]]` | The saved setup asks for a GPU this machine cannot give. Run `./start.sh` to re-detect, or delete `docker-compose.override.yml` |
+| `[thaislm] WARNING: Docker has … GiB of memory` / a service restarts with exit code 137 | Docker is out of memory. Raise the memory in Docker Desktop → Settings → Resources (Linux: close other programs or add swap) |
+| `[thaislm] WARNING: … Git LFS pointers` / models fail to load | `git lfs install && git lfs pull`, then start again |
+| `[thaislm] WARNING: only … GiB free for Docker` | `docker system prune` (deletes unused images), or give Docker Desktop a bigger disk |
+| port 8080 is already in use | stop the other program, or change `"8080:80"` under `gateway` in `docker-compose.yml` |
+| `./start.sh: Permission denied` | `chmod +x start.sh`, or run `sh start.sh` |
+| Windows: `docker: … working directory 'W:/' is invalid` | an old copy of `start.sh`: `git pull`. It must run in Git Bash or WSL, not in an MSYS shell set up by hand |
+| the camera does not open on a phone | phones give the camera only to HTTPS pages: use `--lan` (see above) |
+
+Files: `docker-compose.yml` is the stack. `docker-compose-override/` holds the optional add-ons: `gpu.yml` (NVIDIA), `cpu.yml` (force
+the CPU voice), `lan-https.yml` and `native-tts.yml`. `scripts/autodetect.py` does the machine check. `start.sh` is the one launcher
+for every system.

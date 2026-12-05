@@ -176,3 +176,6 @@ flutter/ios/Flutter/ephemeral/
 *.apk
 *.aab
 *.ipa
+
+# Docker auto-detect (scripts/autodetect.py via ./start.sh / start.cmd): per-machine, regenerated on every start
+docker-compose.override.yml

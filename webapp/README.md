@@ -1,8 +1,27 @@
 # ThaiSLM web demo — sign → Thai text → speech, in the browser
 
 ```bash
-docker compose up --build        # from the repository root; then open http://localhost:8080
+./start.sh          # every system (Windows: in Git Bash or WSL), from the repository root; then open http://localhost:8080
 ```
+
+## Any machine: auto-detect
+
+`start.sh` → `scripts/autodetect.py` (run in a throw-away `python:3.11-slim-bookworm` container, so it measures what the
+containers really get — Docker Desktop's VM on macOS / Windows; no Python needed on the machine) → `docker-compose.override.yml` →
+`docker compose up --build`. Compose merges that override by itself, so plain `docker compose up --build` keeps the detected setup.
+
+| detected | result |
+|---|---|
+| `docker run --gpus all` works, x86-64 (Windows + WSL 2, Linux + nvidia-container-toolkit) | tts = CUDA image + 1 reserved GPU (speech v4 on the GPU) — the old default, config identical |
+| no NVIDIA GPU (any Mac, Intel / AMD laptops, CPU servers), or ARM (Apple Silicon, Windows on ARM, Graviton) | tts = `webapp/tts/Dockerfile.cpu`: native on amd64 + arm64, the same MMS voice the GPU image falls back to without a GPU |
+| CPUs (incl. a `--cpus` / cgroup quota) | `FACE_THREADS` (max 2), reverse-speech threads (max 4) scale down on small machines, never above the old values |
+| memory | sign-api workers / ONNX threads already size themselves inside the container (`SIGN_WORKERS`, `ORT_THREADS` auto); the launcher warns when Docker's memory is too small and says where to raise it |
+| disk, Git LFS pointers | warnings before a build that would fail / models that cannot load |
+
+Options: `-d` and any `docker compose up` option · `--detect` (write the override only) · `--lan` (+ `docker-compose-override/lan-https.yml`) ·
+`--native-tts` (tts runs natively, e.g. the v4 voice on the Mac CPU via `TTS-Lab/run_tts_native.sh`, ~20 s per new sentence) · `THAISLM_GPU=0|1` forces the GPU decision.
+Your own values (shell / `.env`) always win over the detected ones. Delete `docker-compose.override.yml` for the portable defaults; by hand:
+`docker compose -f docker-compose.yml -f docker-compose-override/gpu.yml up --build` (NVIDIA) or `… -f docker-compose-override/cpu.yml …` (force CPU).
 
 ## v8: one site for both directions (Figma “ThaiSLM v2”)
 
@@ -106,7 +125,7 @@ sign-api → tts (internal) when speak=true · sign-api → OpenAI (optional) fo
 | gateway | `webapp/gateway/nginx.conf` | nginx:1.27-alpine | one origin (camera needs a secure context → localhost is fine; use HTTPS in production); resolves scaled replicas through Docker DNS |
 | web | `webapp/web` | node:22-alpine (Next.js standalone) | serves MediaPipe WASM + the `.task` model from its own origin |
 | sign-api | `webapp/api` (+ `webapp/api/go`) | python:3.11-slim + a static Go binary | mounts `./models` read-only (`THAISLM_MODELS_DIR` to use another model folder). Go front door (`SIGN_FRONT=go`, default): routing, JSON → tensors, a pool of warm Python workers (`worker.py` imports the unchanged `app.py`), supervisor + health + restart, bounded worker memory. `SIGN_FRONT=python` = the old single `uvicorn app:app` (rollback, no rebuild). State: `GET /api/v1/front` |
-| tts | `webapp/tts` | pytorch 2.7 CUDA runtime + f5-tts | `SPEECH_MODEL_DIR` (default `models/Speech-model-v4-TTS`) mounted; MMS voice + Vocos baked in; GPU reserved (CPU: `docker-compose.cpu.yml`) |
+| tts | `webapp/tts` | pytorch 2.7 CUDA runtime + f5-tts | `SPEECH_MODEL_DIR` (default `models/Speech-model-v4-TTS`) mounted; MMS voice + Vocos baked in; GPU reserved when detected (`docker-compose-override/gpu.yml`); else `Dockerfile.cpu` (python 3.11 + CPU torch 2.7.0, amd64 / arm64) |
 
 API reference: `GET /api/v1/health · /api/v1/info · /api/v1/vocab`, `POST /api/v1/translate`, `POST /api/v1/translate/video`
 (multipart `file`), and the same two as `…/stream` (NDJSON: `{"stage","p"}` progress lines, then `{"result"}`; the gateway does

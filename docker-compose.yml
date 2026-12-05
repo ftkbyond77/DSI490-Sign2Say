@@ -8,7 +8,10 @@
 #   (+ the reverse part's back end: reverse-api / reverse-speech — see the block at the end)
 #   tts      FastAPI speech v4 (models/Speech-model-v4-TTS, GPU; SPEECH_MODEL_DIR=./models/Speech-model-v3-TTS rolls back): the sentence the screen shows (words above the chosen threshold; an unread
 #            sign = a natural pause / soft hum "…", never a guessed word) in a male or female voice; MMS-TTS Thai (CPU) is the fallback
-#            voice. No NVIDIA GPU: docker compose -f docker-compose.yml -f docker-compose.cpu.yml up --build
+#            voice. GPU or not is detected per machine: ./start.sh (any system; Windows: Git Bash / WSL) probes Docker's NVIDIA GPU, CPUs,
+#            memory and architecture and writes docker-compose.override.yml (merged by `docker compose` by itself, so plain
+#            `docker compose up --build` then keeps that machine's setup). Without that file this stack is portable: it runs on any
+#            OS / CPU (tts = the CPU voice image); docker-compose-override/gpu.yml is the NVIDIA part (scripts/autodetect.py).
 # The forward model is read from ./models/model-v12 (v12: v10 networks + span jitter + live-mode rules; mounted read-only; rollback to v10 with ONE variable:
 # THAISLM_MODELS_DIR=./models/model-v10 docker compose up), the face emotion model from ./models/face-model;
 # OPENAI_API_KEY in .env enables the LLM sentence layer (rules otherwise).
@@ -31,6 +34,19 @@ services:
       web:
         condition: service_started
     restart: unless-stopped
+
+  # one-shot check on every `docker compose up` (prints, then exits; nothing waits for it): CPU type, CPUs, memory and disk Docker gives the
+  # stack, missing Git LFS model files, GPU or CPU voice — with what to do about each (scripts/autodetect.py --report; read-only mounts)
+  autodetect:
+    image: python:3.11-slim-bookworm
+    command: ["python", "-I", "/w/scripts/autodetect.py", "--root", "/w", "--report"]
+    volumes:
+      - ./scripts/autodetect.py:/w/scripts/autodetect.py:ro
+      - ./models:/w/models:ro
+      - ./reverse_text2sign/models:/w/reverse_text2sign/models:ro
+    environment:
+      - THAISLM_TTS_MODE=                    # empty = this machine was never set up (./start.sh writes gpu or cpu here via the override)
+    restart: "no"
 
   web:
     build:
@@ -82,7 +98,7 @@ services:
   tts:
     build:
       context: .
-      dockerfile: webapp/tts/Dockerfile
+      dockerfile: webapp/tts/Dockerfile.cpu      # portable default (any OS / architecture); the CUDA image + GPU: docker-compose-override/gpu.yml or the auto-detect
     volumes:
       - model-cache:/cache/models                     # opt2: the checkpoint is loaded from its verified copy here (bind mount: 39-54 s, volume: < 1 s)
       - ${SPEECH_MODEL_DIR:-./models/Speech-model-v4-TTS}:/app/speech-model:ro   # speech v4: fine-tuned ThonburianTTS, youthful male / female voices, 7 emotions (rollback: SPEECH_MODEL_DIR=./models/Speech-model-v3-TTS)
@@ -95,13 +111,8 @@ services:
       - SPEECH_CFG_UNTIL=${SPEECH_CFG_UNTIL:-}
       # latency opt3: compiled DiT swapped in after ready (~-26 % per sentence, same output quality); rollback: SPEECH_COMPILE=0 docker compose up
       - SPEECH_COMPILE=${SPEECH_COMPILE:-1}
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
+    # (the NVIDIA GPU reservation lives in docker-compose-override/gpu.yml / the generated docker-compose.override.yml: requesting it on a machine
+    #  without one — any Mac, most laptops — stops the whole `up` with 'could not select device driver "nvidia"')
     restart: unless-stopped
 
 # ---- reverse part's back end: Thai / English text or speech → Thai Sign Language avatar (reverse_text2sign/)

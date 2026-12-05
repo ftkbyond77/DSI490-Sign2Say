@@ -1,0 +1,15 @@
+# NVIDIA GPU part of the stack (the old default): tts = the CUDA image + one reserved GPU (speech v4 / F5 on the GPU).
+# Added automatically by ./start.sh when `docker run --gpus all` works (scripts/autodetect.py writes the same block into
+# docker-compose.override.yml). By hand: docker compose -f docker-compose.yml -f docker-compose-override/gpu.yml up --build
+# Needs the NVIDIA driver + Docker GPU support (Docker Desktop with WSL 2 on Windows, nvidia-container-toolkit on Linux); x86-64 only.
+services:
+  tts:
+    build:
+      dockerfile: webapp/tts/Dockerfile
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
