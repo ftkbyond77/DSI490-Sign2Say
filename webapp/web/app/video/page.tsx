@@ -7,7 +7,9 @@ import AppShell, { greeting } from "@/components/AppShell";
 import SettingsSheet, { QuickOptions } from "@/components/SettingsSheet";
 import { Dot, Seen, type Tone } from "@/components/sign/CameraView";
 import FaceClass from "@/components/sign/FaceClass";
-import Words, { cues, shownText, useSigns } from "@/components/sign/Words";
+import Words, { cues, useSigns } from "@/components/sign/Words";
+import { AdjustButtons, cardText, SentenceAdjusted, useWordEdit } from "@/components/sign/Adjust";
+import { sayable } from "@/lib/shown";
 import { Ic, ProgressBar, Sentence } from "@/components/ui";
 import { useSignSettings } from "@/lib/useSignEngine";
 import { useVideoEngine, type VideoEngine, type VideoResult } from "@/lib/useVideoEngine";
@@ -116,25 +118,32 @@ export default function VideoPage() {
 }
 
 function Latest({ r, v }: { r: VideoResult; v: VideoEngine }) {
-  const { text, tentative } = shownText(r, v.minP);
+  const { words: text, sentence, tentative, edited } = cardText(r, v.minP, v.pronoun);
   const signs = useSigns(r);
+  const w = useWordEdit(r, v.adjust);
   const c = cues(r, false);
   const speaking = !!v.speaking;
+  const say = sayable(sentence);
   return (
     <article className="latest">
-      <span className="cap">ผลล่าสุด{r.title ? ` · ${r.title}` : ""}{tentative && text ? " · ยังไม่มั่นใจ" : ""}</span>
+      <span className="cap">ผลล่าสุด{r.title ? ` · ${r.title}` : ""}{edited ? " · แก้ไขแล้ว" : tentative && text ? " · ยังไม่มั่นใจ" : ""}</span>
       <p className={`sentence ${tentative || !text ? "tentative" : ""}`}>
-        {text ? <Sentence text={text} /> : signs.length ? `เห็น ${signs.length} ท่า แต่ยังไม่มั่นใจว่าเป็นคำอะไร — แตะ [?] เพื่อบอกคำที่ทำจริง` : "ไม่พบท่ามือในวิดีโอนี้"}
+        {text ? <Sentence text={text} /> : signs.length ? (edited ? "ลบคำออกหมดแล้ว — กด “ย้อนกลับ” แล้ว “ปรับคำ” เพื่อนำคำกลับมา" : `เห็น ${signs.length} ท่า แต่ยังไม่มั่นใจว่าเป็นคำอะไร — แตะ [?] เพื่อบอกคำที่ทำจริง`) : "ไม่พบท่ามือในวิดีโอนี้"}
       </p>
-      <Words r={r} onTeal vocab={v.vocab} minP={v.minP} />
+      <Words r={r} onTeal vocab={v.vocab} minP={v.minP} edit={w.chips} />
+      <SentenceAdjusted text={say ? sentence : ""} onTeal />
       <FaceClass r={r} onTeal minP={v.minP} />
       {c.length > 0 && <div className="cues">{c.map((x) => <span key={x}>{x}</span>)}</div>}
       {!r.server && signs.length > 0 && <Timeline r={r} v={v} />}
       <div className="v-row">
-        {text && <button className={`listen ${speaking ? "on" : ""}`} onClick={() => v.say(r, true)} disabled={speaking}>
-          <Ic n="speaker-teal" />{speaking ? "กำลังพูด…" : "ฟังเสียง"}</button>}
+        <div className="say-row">
+          {say && <button className={`listen ${speaking ? "on" : ""}`} onClick={() => v.say(r, true)} disabled={speaking}>
+            <Ic n="speaker-teal" />{speaking ? "กำลังพูด…" : "ฟังเสียง"}</button>}
+          {signs.length > 0 && <AdjustButtons w={w} />}
+        </div>
         <Timing r={r} />
       </div>
+      {w.dirty && <small className="adjust-hint">แก้คำแล้ว — กด “ปรับคำ” เพื่อใช้กับประโยคและเสียง</small>}
     </article>
   );
 }
@@ -170,14 +179,15 @@ function Timing({ r }: { r: VideoResult }) {
 }
 
 function Previous({ r, v }: { r: VideoResult; v: VideoEngine }) {
-  const { text } = shownText(r, v.minP);
+  const { words: text, sentence } = cardText(r, v.minP, v.pronoun);
   const n = useSigns(r).length;
   return (
     <article className="prev">
-      <span className="cap">{r.title ?? "วิดีโอ"}
-        {text && <button onClick={() => v.say(r, true)}>ฟังอีกครั้ง</button>}</span>
+      <span className="cap">{r.title ?? "วิดีโอ"}{r.edit ? " · แก้ไขแล้ว" : ""}
+        {sayable(sentence) && <button onClick={() => v.say(r, true)}>ฟังอีกครั้ง</button>}</span>
       <p className="sentence">{text ? <Sentence text={text} /> : n ? `ยังไม่มั่นใจ ${n} ท่า` : "ไม่พบท่ามือ"}</p>
-      <Words r={r} vocab={v.vocab} minP={v.minP} />
+      <Words r={r} vocab={v.vocab} minP={v.minP} edit={r.edit} />
+      <SentenceAdjusted text={sayable(sentence) ? sentence : ""} />
       <FaceClass r={r} perWord={false} />
     </article>
   );

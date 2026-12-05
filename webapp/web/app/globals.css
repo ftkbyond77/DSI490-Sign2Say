@@ -724,3 +724,25 @@ pre.ir { max-height: 300px; overflow: auto; background: var(--rose-50); border-r
 .v-tl-seg.low { background: var(--amber-300); color: #3b2a05; }
 .v-tl-seg:hover:not(:disabled) { transform: translateY(-1px); filter: brightness(1.05); }
 .v-tl-seg:disabled { cursor: default; opacity: .8; }
+
+/* result edit (components/sign/Adjust.tsx): × on a chip removes an extra segment; Sentence Adjusted = the joined sentence that is spoken */
+.chipwrap.editable { padding-right: 2px; }
+.chip-x { position: absolute; top: -7px; right: -7px; z-index: 2; width: 20px; height: 20px; display: grid; place-items: center; padding: 0; border-radius: 999px;
+  border: none; background: var(--rec); color: #fff; font-size: 14px; font-weight: 700; line-height: 1; cursor: pointer;
+  box-shadow: 0 2px 6px rgba(7, 44, 46, .25); opacity: 0; transform: scale(.6); pointer-events: none; transition: opacity .12s, transform .12s var(--ease-out); }
+.chipwrap.editable:hover .chip-x, .chipwrap.editable:focus-within .chip-x { opacity: 1; transform: scale(1); pointer-events: auto; }
+@media (hover: none) { .chip-x { opacity: .9; transform: scale(.9); pointer-events: auto; } }
+.chip-x:hover { filter: brightness(1.08); }
+.adjusted { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 8px 12px; border-radius: 14px; background: var(--teal-50); color: var(--teal-800); }
+.adjusted.teal { background: rgba(7, 44, 46, .18); color: #fff; }
+.adjusted .lbl { font-size: 11px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; opacity: .75; }
+.adjusted .txt { font-family: var(--head); font-weight: 600; font-size: 18px; line-height: 1.35; overflow-wrap: anywhere; }
+.say-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.opt-btn { display: inline-flex; align-items: center; gap: 6px; padding: 9px 13px; border-radius: 12px; border: 1.5px solid rgba(255, 255, 255, .45);
+  background: transparent; color: #fff; font-weight: 600; font-size: 14px; cursor: pointer; transition: background-color .15s, opacity .15s; }
+.opt-btn:hover:not(:disabled) { background: rgba(255, 255, 255, .14); }
+.opt-btn:disabled { opacity: .4; cursor: default; }
+.opt-btn.ready { border-color: #fff; background: rgba(255, 255, 255, .18); }
+.prev .opt-btn { border-color: var(--teal-200); color: var(--teal-700); }
+.adjust-hint { font-size: 12.5px; opacity: .85; }
+.caption .adjusted { margin-top: 6px; }

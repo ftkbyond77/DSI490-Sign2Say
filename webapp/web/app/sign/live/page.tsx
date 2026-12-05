@@ -10,7 +10,9 @@ import SettingsSheet from "@/components/SettingsSheet";
 import VoiceToggle from "@/components/VoiceToggle";
 import { CamToggle, CameraFeed, Dot, statusOf } from "@/components/sign/CameraView";
 import LiveWords from "@/components/sign/LiveWords";
-import Words, { shownText } from "@/components/sign/Words";
+import Words from "@/components/sign/Words";
+import { cardText, SentenceAdjusted } from "@/components/sign/Adjust";
+import { sayable } from "@/lib/shown";
 import { Ic, Logo, ProgressBar, Sentence } from "@/components/ui";
 import { api } from "@/lib/t2s/api";
 import { useAvatar } from "@/lib/t2s/useAvatar";
@@ -23,8 +25,9 @@ export default function LivePage() {
   const settings = useSignSettings();
   const [items, setItems] = useState<Item[]>([]);
   const seq = useRef(0);
+  const pronounRef = useRef(settings.pronoun); pronounRef.current = settings.pronoun;
   const e = useSignEngine(settings, (r) => {
-    const { text } = shownText(r, settings.opts.minP);
+    const { sentence: text } = cardText(r, settings.opts.minP ?? 0.8, pronounRef.current);
     if (text) setItems((x) => [{ id: ++seq.current, kind: "sign" as const, text }, ...x].slice(0, 8));
   });
   const hostRef = useRef<HTMLDivElement>(null);
@@ -56,7 +59,7 @@ export default function LivePage() {
   const st = statusOf(e);
   const live = e.mode === "live" && e.camOn;
   const latest = e.results[0];
-  const shown = latest ? shownText(latest, e.minP) : null;
+  const shown = latest ? cardText(latest, e.minP, e.pronoun) : null;
   const handsN = (e.seen.left ? 1 : 0) + (e.seen.right ? 1 : 0);
   const units = a.current?.ir.units ?? [];
   const cur = a.unit >= 0 ? units[a.unit] : null;
@@ -113,8 +116,9 @@ export default function LivePage() {
         <div className="im-progress"><ProgressBar progress={e.progress} /></div>
       ) : shown && (
         <div className="caption glass new" key={latest!.uid} aria-live="polite">
-          <p className={shown.tentative ? "tentative" : ""}>{shown.text ? <Sentence text={shown.text} /> : "ไม่พบท่ามือ"}</p>
-          <Words r={latest!} onTeal hint vocab={e.vocab} minP={e.minP} />
+          <p className={shown.tentative ? "tentative" : ""}>{shown.words ? <Sentence text={shown.words} /> : "ไม่พบท่ามือ"}</p>
+          <Words r={latest!} onTeal hint vocab={e.vocab} minP={e.minP} edit={latest!.edit} />
+          <SentenceAdjusted text={sayable(shown.sentence) ? shown.sentence : ""} onTeal />
         </div>
       )}
       {!shown && !replyOpen && !e.progress && !e.liveWords && live && <div className="caption glass"><span className="hint">ยกมือแล้วทำภาษามือเป็นประโยค · ลดมือเพื่อให้ระบบแปลและอ่านออกเสียง</span></div>}

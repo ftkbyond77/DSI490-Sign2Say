@@ -15,7 +15,8 @@ import { drawV2, EmotionMeter, handsRaised, handsUp, handsUpReal, Normalizer, pa
 import { createDetector, getDetector, preloadDetector, replaceDetector, type Detector } from "@/lib/detector";
 import { info, speak, translateFramesStream, translateVideoOnServerStream, vocabList, warmVoice, type Progress, type TranslateResult } from "@/lib/api";
 import { b64ToBytes, playWav, unlockAudio } from "@/lib/audio";
-import { sayable, shownText } from "@/lib/shown";
+import { sayable } from "@/lib/shown";
+import { spokenText, type WordEdit } from "@/lib/sentence";
 import { DEFAULT_OPTS, type LiveRules, type ModelInfo, type SignSettings } from "@/lib/useSignEngine";
 
 export type VideoPhase = "empty" | "loading" | "extracting" | "processing" | "done" | "error";
@@ -60,7 +61,7 @@ function cap(frames: LmFrame[]) {
 }
 
 export function useVideoEngine(settings: SignSettings) {
-  const { opts, autoLight } = settings;
+  const { opts, autoLight, pronoun } = settings;
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const detRef = useRef<Detector | null>(null);
@@ -84,6 +85,7 @@ export function useVideoEngine(settings: SignSettings) {
   const stopAtRef = useRef<number | null>(null);
   const seqRef = useRef(0);
   const optsRef = useRef(opts); optsRef.current = opts;
+  const pronounRef = useRef(pronoun); pronounRef.current = pronoun;
   const autoLightRef = useRef(autoLight); autoLightRef.current = autoLight;
 
   const [phase, setPhase] = useState<VideoPhase>("empty");
@@ -133,7 +135,7 @@ export function useVideoEngine(settings: SignSettings) {
   const say = useCallback(async (r: TranslateResult, force = false) => {
     const o = optsRef.current;
     if (!force && o.speak === "off") return;
-    const text = shownText(r, o.minP ?? DEFAULT_OPTS.minP).text.trim();
+    const text = spokenText(r, o.minP ?? DEFAULT_OPTS.minP, pronounRef.current);
     if (!sayable(text)) { if (force) setError("ไม่มีคำที่ออกเสียงได้ที่ threshold นี้ — ลองเลือก threshold ที่ต่ำลง"); return; }
     if (force) { unlockAudio(); setError(""); }
     setSpeaking(text);
@@ -174,7 +176,7 @@ export function useVideoEngine(settings: SignSettings) {
     p.then((r) => {                                              // the voice of that answer, fetched early (used only if the answer is used)
       const o = optsRef.current;
       if (ctrl.signal.aborted || o.speak === "off") return;
-      const text = shownText(r, o.minP ?? DEFAULT_OPTS.minP).text.trim();
+      const text = spokenText(r, o.minP ?? DEFAULT_OPTS.minP, pronounRef.current);
       if (!sayable(text)) return;
       const pp = speak(text, o.voice ?? "male", r.speak_emotion, r.speak_intensity); pp.catch(() => {});
       prefetchRef.current = { key: JSON.stringify([text, o.voice ?? "male", r.speak_emotion ?? null, r.speak_intensity ?? null]), p: pp };
@@ -254,6 +256,11 @@ export function useVideoEngine(settings: SignSettings) {
     };
     next();
   }, [readFrame]);
+
+  /** The user's word edit of one clip's result (“ปรับ”) — the same as the camera screens (lib/useSignEngine.ts adjust). */
+  const adjust = useCallback((uid: number | undefined, edit: WordEdit | null) => {
+    setResults((prev) => prev.map((x) => (x.uid === uid ? { ...x, edit: edit ?? undefined } : x)));
+  }, []);
 
   const handle = useCallback(async (r: TranslateResult, extra: Partial<VideoResult>) => {
     const vr: VideoResult = { ...r, offset_s: 0, ...extra, title: fileRef.current?.name ?? r.title, uid: ++seqRef.current };
@@ -400,7 +407,7 @@ export function useVideoEngine(settings: SignSettings) {
 
   return {
     videoRef, canvasRef, phase, fileName, url, size, fps, nFrames, rate, seen, progress, results, error, setError, decodeFailed, speaking, model, apiDown, vocab, delegate,
-    minP: opts.minP ?? DEFAULT_OPTS.minP, load, start, replay, clear, onServer, say,
+    minP: opts.minP ?? DEFAULT_OPTS.minP, load, start, replay, clear, onServer, say, adjust, pronoun,
   };
 }
 export type VideoEngine = ReturnType<typeof useVideoEngine>;

@@ -44,6 +44,7 @@ export type Segment = { t0: number; t1: number; status: "accepted" | "uncertain"
   candidate_scores?: { word: string; score?: number | null }[]; emb?: string; kind?: "sign" | "letter"; hand_frac?: number };
 export type TranslateResult = {
   uid?: number;                 // client-side identity of one result card (never from the server)
+  edit?: import("./sentence").WordEdit;   // client-side: the user's word edit applied with “ปรับคำ” (never from the server)
   title?: string;
   duration_s: number;
   sentence: string;

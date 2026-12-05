@@ -7,7 +7,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl libsndfile
 WORKDIR /app
 COPY webapp/tts/requirements.txt /app/requirements.txt
 # torch / torchaudio / numpy stay as shipped in the image (constraints) — f5-tts' own dependency list would replace them
+# … and so do the pinned Hugging Face packages of requirements.txt (the later installs may not move them)
 RUN pip freeze | grep -E '^(torch|torchaudio|numpy)==' > /tmp/c.txt \
+ && grep -E '^(transformers|huggingface_hub|tokenizers)==' /app/requirements.txt | tr -d '\r' >> /tmp/c.txt \
  && pip install -c /tmp/c.txt -r /app/requirements.txt \
  && pip install --no-deps f5-tts==1.1.22 \
  && pip install -c /tmp/c.txt accelerate click datasets ema_pytorch matplotlib pydub pypinyin rjieba torchdiffeq vocos wandb x_transformers \

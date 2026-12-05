@@ -10,7 +10,8 @@ import { drawV2 as draw, EmotionMeter, FRAMING_P99, handScale, handsRaised, hand
 import { createDetector, getDetector, preloadDetector, replaceDetector, type Detector } from "@/lib/detector";   // MediaPipe in a Web Worker (main-thread fallback inside)
 import { info, openLive, speak, translateBody, translateFramesStream, warmVoice, vocabList, type LiveSocket, type LiveWords, type Options, type Progress, type TranslateResult } from "@/lib/api";
 import { b64ToBytes, playWav, unlockAudio } from "@/lib/audio";
-import { sayable, shownText } from "@/lib/shown";
+import { sayable } from "@/lib/shown";
+import { DEFAULT_PRONOUN, isPronoun, spokenText, type Pronoun, type WordEdit } from "@/lib/sentence";
 import { signWords } from "@/lib/mysigns";
 import { parseFaceEvery } from "@/lib/faceCadence";
 import { frameTap, resultTap } from "@/lib/capture";        // v12 prompted live capture (no-op unless a capture session is open)
@@ -74,17 +75,21 @@ export const DEFAULT_OPTS: Options = { vocab: "conversation", llm: true, speak: 
 export function useSignSettings() {
   const [opts, setOpts] = useState<Options>(DEFAULT_OPTS);
   const [endMs, setEndMs] = useState(1500);
-  const [autoLight, setAutoLight] = useState(false);   // pitty: off by default — whole-frame correction washed out skin, hands missed 2.2× more often (pitty/README.md)
+  const [autoLight, setAutoLight] = useState(false);
+  // the user's word for “I” — kept apart from opts: it never goes into the translate request (the request, and its early copy, stay identical)
+  const [pronoun, setPronounState] = useState<Pronoun>(DEFAULT_PRONOUN);
+  const setPronoun = useCallback((p: Pronoun) => { setPronounState(p); save("thaislm.pronoun", p); }, []);   // saved on the user's choice only (a mount never overwrites it)   // pitty: off by default — whole-frame correction washed out skin, hands missed 2.2× more often (pitty/README.md)
   const loaded = useRef(false);
   useEffect(() => {
     setOpts((o) => ({ ...o, ...load<Partial<Options>>("thaislm.opts.v3", {}) }));     // v3: earlier saved settings (full vocabulary …) reset
     setEndMs(load("thaislm.endMs", 1500)); setAutoLight(load("thaislm.autoLight", false));
+    { const p = load<unknown>("thaislm.pronoun", DEFAULT_PRONOUN); setPronounState(isPronoun(p) ? p : DEFAULT_PRONOUN); }
     loaded.current = true;
   }, []);
   useEffect(() => { if (loaded.current) save("thaislm.opts.v3", opts); }, [opts]);
   useEffect(() => { if (loaded.current) save("thaislm.endMs", endMs); }, [endMs]);
   useEffect(() => { if (loaded.current) save("thaislm.autoLight", autoLight); }, [autoLight]);
-  return { opts, setOpts, endMs, setEndMs, autoLight, setAutoLight };
+  return { opts, setOpts, endMs, setEndMs, autoLight, setAutoLight, pronoun, setPronoun };
 }
 export type SignSettings = ReturnType<typeof useSignSettings>;
 
@@ -104,7 +109,7 @@ export function useMySignCount() {
 export const signsChanged = () => window.dispatchEvent(new Event("thaislm:mysigns"));
 
 export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateResult) => void) {
-  const { opts, endMs, autoLight } = settings;
+  const { opts, endMs, autoLight, pronoun } = settings;
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const detRef = useRef<Detector | null>(null);
@@ -170,6 +175,8 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
   const handsLostRef = useRef(false);
   const optsRef = useRef(opts);
   optsRef.current = opts;
+  const pronounRef = useRef(pronoun);
+  pronounRef.current = pronoun;
   const endRef = useRef(endMs);
   endRef.current = endMs;
   const autoLightRef = useRef(autoLight);
@@ -208,7 +215,7 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
   const say = useCallback(async (r: TranslateResult, force = false) => {
     const o = optsRef.current;
     if (!force && o.speak === "off") return;
-    const text = shownText(r, o.minP ?? DEFAULT_OPTS.minP).text.trim();
+    const text = spokenText(r, o.minP ?? DEFAULT_OPTS.minP, pronounRef.current);      // the joined sentence (Sentence Adjusted), user's pronoun + edit
     if (!sayable(text)) {
       if (force) setError("ไม่มีคำที่ออกเสียงได้ที่ threshold นี้ — ลองเลือก threshold ที่ต่ำลง");
       return;
@@ -313,7 +320,7 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
       lat("specDone");
       const o = optsRef.current;
       if (ctrl.signal.aborted || o.speak === "off") return;
-      const text = shownText(r, o.minP ?? DEFAULT_OPTS.minP).text.trim();
+      const text = spokenText(r, o.minP ?? DEFAULT_OPTS.minP, pronounRef.current);
       if (!sayable(text)) return;
       const pp = speak(text, o.voice ?? "male", r.speak_emotion, r.speak_intensity);
       pp.catch(() => {});
@@ -549,12 +556,17 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
     set(streamRef.current ? "camera" : "idle");
   };
 
+  /** The user's word edit of one result card (“ปรับ”): stored on the result, so its sentence and its voice follow it (null = back to the system's). */
+  const adjust = useCallback((uid: number | undefined, edit: WordEdit | null) => {
+    setResults((prev) => prev.map((x) => (x.uid === uid ? { ...x, edit: edit ?? undefined } : x)));
+  }, []);
+
   const camOn = status === "camera" || status === "recording" || status === "recorded" || (status === "processing" && !!streamRef.current);
 
   return {
     videoRef, canvasRef, status, mode, setMode, liveState, liveNote, liveWords, handsLost, framing, nFrames, fps, delegate, seen, exposure, tone, camSize,
     speaking, vocab, results, error, setError, progress, model, apiDown, camOn, autoLight, minP: opts.minP ?? DEFAULT_OPTS.minP,
-    openCamera, closeCamera, startLive, stopLive, startRec, stopRec, process, say,
+    openCamera, closeCamera, startLive, stopLive, startRec, stopRec, process, say, adjust, pronoun,
   };
 }
 export type SignEngine = ReturnType<typeof useSignEngine>;

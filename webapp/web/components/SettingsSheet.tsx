@@ -5,6 +5,7 @@ import { useEffect } from "react";
 import Portal from "./Portal";
 import type { Alphabet, MinP, Options, Speak } from "@/lib/api";
 import VoiceToggle from "./VoiceToggle";
+import { PRONOUN_HINT, PRONOUNS, type Pronoun } from "@/lib/sentence";
 import { LIVE_END_OPTIONS, type ModelInfo, type SignSettings } from "@/lib/useSignEngine";
 
 export const SPEAK_TH: Record<Speak, string> = { off: "ไม่ออกเสียง", confident: "ออกเสียง (ตาม threshold)", all: "ออกเสียง (ตาม threshold)" };
@@ -22,11 +23,23 @@ function MinPSelect({ s }: { s: SignSettings }) {
   );
 }
 
+/** สรรพนาม: the word the sign ฉัน is shown and spoken as (default ฉัน). Text only — the sign model and its request are unchanged. */
+export function PronounSelect({ s }: { s: SignSettings }) {
+  return (
+    <select value={s.pronoun} onChange={(e) => s.setPronoun(e.target.value as Pronoun)} aria-label="สรรพนามแทนตัวเอง">
+      {PRONOUNS.map((p) => <option key={p} value={p}>{p} ({PRONOUN_HINT[p]})</option>)}
+    </select>
+  );
+}
+
 /** The two quick selects of the title row (v2-C “คลังคำ ประจำวัน ▾”, “สะกดนิ้ว A–Z ▾”). */
 export function QuickOptions({ s, model }: { s: SignSettings; model?: ModelInfo | null }) {
   const { opts, setOpts } = s;
   return (
     <>
+      <label className="select" title="สรรพนามแทนตัวเอง — ท่า “ฉัน” จะแสดงและออกเสียงเป็นคำนี้">สรรพนาม
+        <PronounSelect s={s} />
+      </label>
       <label className="select">คลังคำ
         <select value={opts.vocab} onChange={(e) => setOpts({ ...opts, vocab: e.target.value as Options["vocab"] })}>
           <option value="conversation">ประจำวัน{model?.conversation_concepts ? ` (${model.conversation_concepts})` : ""}</option>
@@ -67,6 +80,10 @@ export default function SettingsSheet({ s, model, onClose, quick = false, live =
           </select>
         </label>
         {!quick && <>
+          <label className="field"><span>สรรพนามแทนตัวเอง</span>
+            <PronounSelect s={s} />
+            <small>ท่า “ฉัน” จะแสดงและออกเสียงเป็นคำที่เลือก เช่น ผม / ดิฉัน (ค่าเริ่มต้น: ฉัน)</small>
+          </label>
           <label className="field"><span>filter คำที่ไม่แน่ใจ</span>
             <MinPSelect s={s} />
             <small>คำที่ความมั่นใจต่ำกว่า threshold แสดงเป็น [?] และเสียงจะเว้นจังหวะตรงนั้น · ไม่มี threshold = พูดทุกคำที่อ่านได้ · 0.50 / 0.80 = พูดเฉพาะคำที่ถึงเกณฑ์ · คำที่ระบบยืนยันแล้วพูดเสมอ</small>
