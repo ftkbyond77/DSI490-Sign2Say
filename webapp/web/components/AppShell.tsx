@@ -84,6 +84,7 @@ export default function AppShell({ children, tone = "teal", fill = false }: { ch
         <Nav compact={folded} />
         <div className="spacer" />
         <Tip />
+        <Link href="/privacy" className="side-privacy">ความเป็นส่วนตัว · ใช้เพื่อการวิจัย</Link>
       </aside>
       <header className="mobile-bar">
         <Logo variant="on-teal" />

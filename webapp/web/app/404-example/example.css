@@ -1,0 +1,6 @@
+.ex-switch { position: fixed; z-index: 10; left: 50%; bottom: 16px; transform: translateX(-50%); display: flex; align-items: center; gap: 4px; padding: 5px;
+  border-radius: 999px; background: rgba(2, 28, 29, .72); border: 1px solid rgba(184, 255, 244, .2); backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+  color: #eafffb; font-size: 13px; box-shadow: 0 10px 30px rgba(0, 0, 0, .35); }
+.ex-switch span { padding: 0 8px 0 10px; opacity: .65; }
+.ex-switch button { border: 0; background: none; color: inherit; padding: 7px 14px; border-radius: 999px; font-weight: 600; }
+.ex-switch button.on { background: #b8fff4; color: #022c2c; }

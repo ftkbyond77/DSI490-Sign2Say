@@ -746,3 +746,23 @@ pre.ir { max-height: 300px; overflow: auto; background: var(--rose-50); border-r
 .prev .opt-btn { border-color: var(--teal-200); color: var(--teal-700); }
 .adjust-hint { font-size: 12.5px; opacity: .85; }
 .caption .adjusted { margin-top: 6px; }
+
+/* ------------------------------------------------------------------ route loading (app/loading.tsx) + network / offline banner */
+.route-loading { min-height: 100vh; min-height: 100dvh; display: grid; place-content: center; justify-items: center; gap: 16px; color: var(--ink-3); font-size: 14px;
+  background: radial-gradient(80% 60% at 50% 30%, var(--teal-100), var(--sand)); animation: fade .4s .15s both; }
+.rl-mark { width: 64px; height: 64px; border-radius: 20px; background: #fff; display: grid; place-items: center; box-shadow: var(--shadow-teal); animation: breathe 1.6s ease-in-out infinite; }
+.rl-bar { width: 160px; height: 4px; border-radius: 99px; background: var(--teal-200); overflow: hidden; }
+.rl-bar i { display: block; width: 40%; height: 100%; border-radius: inherit; background: var(--teal-600); animation: rl-slide 1.1s ease-in-out infinite; }
+@keyframes rl-slide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
+.net-banner { position: fixed; z-index: 1000; left: 50%; top: 12px; transform: translateX(-50%); display: flex; align-items: center; gap: 10px; max-width: calc(100vw - 24px);
+  padding: 10px 16px; border-radius: 14px; font-size: 14px; line-height: 1.4; color: #fff; background: #7c2d12; box-shadow: 0 12px 30px rgba(0, 0, 0, .25); animation: rise .35s var(--ease-out) both; }
+.net-banner.ok { background: var(--teal-800); }
+.net-banner b { font-family: var(--head); font-weight: 600; white-space: nowrap; }
+.net-banner .dot { width: 8px; height: 8px; border-radius: 50%; background: #fdba74; flex: none; }
+.net-banner.ok .dot { background: #5eead4; }
+.err-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.err-row .err { margin: 0; flex: 1 1 260px; }
+.side-privacy { display: block; margin-top: 10px; font-size: 12px; color: rgba(255, 255, 255, .7); text-align: center; }
+.side-privacy:hover { color: #fff; text-decoration: underline; }
+html[data-sidebar="folded"] .side-privacy { display: none; }
+.cam-wait-box { display: grid; gap: 8px; justify-items: center; } .cam-wait-box .rl-bar { width: 140px; }

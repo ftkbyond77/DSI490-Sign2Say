@@ -49,7 +49,7 @@ export function CameraFeed({ engine: e, onOpen, label = "เปิดกล้�
           <div className="cam-text">
             {!compact && <b>{loading ? "กำลังเตรียมกล้อง…" : "พร้อมแปลภาษามือ"}</b>}
             {!compact && <ol className="cam-checks">{READY_CHECKS.map((t, i) => <li key={t}><span>{i + 1}</span>{t}</li>)}</ol>}
-            {loading ? <small className="cam-wait">กำลังโหลดโมเดล MediaPipe…</small> : onOpen && (
+            {loading ? <div className="cam-wait-box" role="status"><small className="cam-wait">กำลังโหลดโมเดล MediaPipe…{!compact && <> ครั้งแรกดาวน์โหลดราว 26 MB ครั้งต่อไปจะเร็วขึ้น</>}</small><div className="rl-bar"><i /></div></div> : onOpen && (
               <button className="cam-go" onClick={onOpen}>
                 <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
                   {CAM_ICON}<rect x="3" y="6" width="12" height="12" rx="3" /></svg>

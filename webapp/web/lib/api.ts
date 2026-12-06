@@ -1,6 +1,7 @@
 import type { LmFrame } from "./holistic";
 import type { FaceCrop } from "./expression";
 import { userBank } from "./mysigns";
+import { httpMessage } from "./errors";
 
 /** The face branch's answer (modules/face_fer.py): the expression read from the face PICTURE, kept apart from the sign result (late fusion). */
 export type FerSummary = { expression: string; confidence: number; valid_frac: number; quality: number; stable: number; n: number; probs: Record<string, number> | null };
@@ -80,7 +81,7 @@ export type Progress = { stage: string; p: number };
 type OnProgress = (x: Progress) => void;
 
 async function check(r: Response) {
-  if (!r.ok) throw new Error(`${r.status} ${await r.text()}`);
+  if (!r.ok) throw new Error(httpMessage(r.status, await r.text()));
   return r.json();
 }
 
@@ -93,7 +94,7 @@ export async function translateFrames(frames: LmFrame[], width: number, height: 
 
 /** Read an NDJSON progress stream: {"stage","p"} lines, then {"result"} (or {"error"}). */
 async function readStream(r: Response, onProgress: OnProgress): Promise<TranslateResult> {
-  if (!r.ok || !r.body) throw new Error(`${r.status} ${await r.text()}`);
+  if (!r.ok || !r.body) throw new Error(httpMessage(r.status, await r.text()));
   const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
   for (;;) {
     const { value, done } = await reader.read();

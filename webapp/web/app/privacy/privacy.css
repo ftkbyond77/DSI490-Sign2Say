@@ -1,0 +1,20 @@
+.pv { min-height: 100vh; background: radial-gradient(90% 50% at 50% 0%, var(--teal-100), var(--sand) 70%); color: var(--ink); }
+.pv-top { display: flex; align-items: center; justify-content: space-between; max-width: 920px; margin: 0 auto; padding: 20px 16px; }
+.pv-brand { display: inline-flex; align-items: center; gap: 10px; font-family: var(--head); font-weight: 700; font-size: 20px; }
+.pv-mark { width: 36px; height: 36px; border-radius: 12px; background: #fff; display: grid; place-items: center; transform: rotate(-6deg); box-shadow: var(--shadow-teal-sm); }
+.pv-cta { font-weight: 600; color: var(--teal-800); padding: 8px 14px; border-radius: 12px; background: #fff; box-shadow: var(--shadow-teal-sm); }
+.pv-main { max-width: 760px; margin: 0 auto; padding: 8px 16px 64px; animation: rise .6s var(--ease-out) both; }
+.pv-chip { display: inline-block; padding: 6px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; color: var(--teal-800); background: var(--teal-200); }
+.pv h1 { font-size: clamp(26px, 4vw, 36px); line-height: 1.3; margin: 14px 0 0; }
+.pv-lead { font-size: 17px; line-height: 1.8; color: var(--ink-2); margin: 14px 0 0; }
+.pv-warn { margin-top: 18px; padding: 14px 16px; border-radius: 16px; background: var(--amber-100); color: var(--amber-800); line-height: 1.7; font-size: 15px; }
+.pv-list { display: grid; gap: 12px; margin-top: 26px; }
+.pv-list article, .pv-consent { background: #fff; border-radius: 20px; padding: 18px 20px; box-shadow: var(--shadow-teal-sm); }
+.pv h2 { font-size: 17px; color: var(--teal-800); }
+.pv p { margin: 8px 0 0; line-height: 1.8; font-size: 15.5px; color: var(--ink-2); }
+.pv b { color: var(--ink); font-weight: 600; }
+.pv p a { color: var(--teal-600); text-decoration: underline; text-underline-offset: 3px; }
+.pv-consent { margin-top: 12px; border: 2px solid var(--teal-200); }
+.pv-muted { color: var(--ink-3) !important; font-size: 14px !important; }
+.pv-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 26px; }
+@media (max-width: 420px) { .pv-actions .btn { flex: 1; } }

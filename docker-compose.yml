@@ -16,6 +16,14 @@
 # THAISLM_MODELS_DIR=./models/model-v10 docker compose up), the face emotion model from ./models/face-model;
 # OPENAI_API_KEY in .env enables the LLM sentence layer (rules otherwise).
 name: thaislm
+
+# every service: Docker's json-file log driver with rotation (≤ 3 × 10 MB per container instead of an ever-growing log)
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   gateway:
     image: nginx:1.27-alpine
@@ -32,7 +40,14 @@ services:
     # and the screens retry by themselves, so each feature turns on the moment its service is healthy.
     depends_on:
       web:
-        condition: service_started
+        condition: service_healthy      # the web front end answers (a few seconds); the back ends are still not waited for (see above)
+    healthcheck:                        # nginx itself (/healthz never touches a back end)
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    logging: *logging
     restart: unless-stopped
 
   # one-shot check on every `docker compose up` (prints, then exits; nothing waits for it): CPU type, CPUs, memory and disk Docker gives the
@@ -46,6 +61,7 @@ services:
       - ./reverse_text2sign/models:/w/reverse_text2sign/models:ro
     environment:
       - THAISLM_TTS_MODE=                    # empty = this machine was never set up (./start.sh writes gpu or cpu here via the override)
+    logging: *logging
     restart: "no"
 
   web:
@@ -54,6 +70,20 @@ services:
       dockerfile: webapp/web/Dockerfile
     environment:
       - NODE_ENV=production
+    # runs as the unprivileged "node" user (webapp/web/Dockerfile); read-only root file system, /tmp for Next's scratch files
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/privacy').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+      start_interval: 2s
+    logging: *logging
     restart: unless-stopped
 
   sign-api:
@@ -93,6 +123,14 @@ services:
       - SIGN_WORKER_MEM_MB=${SIGN_WORKER_MEM_MB:-}
       - SIGN_WORKER_ARENAS=${SIGN_WORKER_ARENAS:-}           # empty = 2 (MALLOC_ARENA_MAX of the workers: bounded memory); 0 = glibc default
       - SIGN_WORKER_MAX_RSS_MB=${SIGN_WORKER_MAX_RSS_MB:-}   # empty = auto (recycle an idle worker above this, only while another serves)
+    healthcheck:                        # ready = at least one warm recognition worker (the Go front door's /health/ready)
+      test: ["CMD", "curl", "-fs", "http://localhost:8000/health/ready"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+      start_interval: 3s
+    logging: *logging
     restart: unless-stopped
 
   tts:
@@ -116,6 +154,14 @@ services:
       - OPENAI_VOICE_MODEL=${OPENAI_VOICE_MODEL:-gpt-realtime-2.1-mini}
     # (the NVIDIA GPU reservation lives in docker-compose-override/gpu.yml / the generated docker-compose.override.yml: requesting it on a machine
     #  without one — any Mac, most laptops — stops the whole `up` with 'could not select device driver "nvidia"')
+    healthcheck:                        # ready = the voice is loaded and warmed (503 "starting" before)
+      test: ["CMD", "curl", "-fs", "http://localhost:8001/health/ready"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 240s
+      start_interval: 3s
+    logging: *logging
     restart: unless-stopped
 
 # ---- reverse part's back end: Thai / English text or speech → Thai Sign Language avatar (reverse_text2sign/)
@@ -136,6 +182,14 @@ services:
       - T2S_VRM_DIR=/app/vrm
       - T2S_AVATAR_CACHE=/cache/avatars
       - T2S_SPEECH_URL=http://reverse-speech:8002
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:8001/api/health"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+      start_interval: 2s
+    logging: *logging
     restart: unless-stopped
 
   reverse-speech:
@@ -144,6 +198,14 @@ services:
       dockerfile: reverse_text2sign/service/speech/Dockerfile
     environment:
       - SPEECH_THREADS=${T2S_SPEECH_THREADS:-4}
+    healthcheck:
+      test: ["CMD", "curl", "-fs", "http://localhost:8002/health"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 120s
+      start_interval: 3s
+    logging: *logging
     restart: unless-stopped
 
 volumes:

@@ -1,6 +1,7 @@
 // Thin typed client for reverse-api (text / speech → sign). Same origin: the gateway (and next dev) maps /t2s/* → reverse-api /api/*.
 const BASE = "/t2s";
 import type { MotionPayload } from "./player";
+import { httpMessage } from "../errors";
 
 export type Provenance = {
   origin?: string; dataset?: string; clip_id?: string; signer?: string; tier?: string; mirrored?: boolean; n_signers?: number;
@@ -46,9 +47,13 @@ const av = (a: string | null) => (a ? `?avatar=${encodeURIComponent(a)}` : "");
 
 async function j<T>(r: Response): Promise<T> {
   if (!r.ok) {
+    let body = "";
+    try { body = await r.text(); } catch { /* no body */ }
+    // a back end that is starting / down → the Thai message with what to do; a 4xx keeps the server's own detail (e.g. an unknown word)
+    if (r.status >= 500) throw new Error(httpMessage(r.status, body));
     let msg = `${r.status}`;
-    try { msg = (await r.json()).detail ?? msg; } catch { /* not json */ }
-    throw new Error(msg);
+    try { msg = JSON.parse(body).detail ?? msg; } catch { /* not json */ }
+    throw new Error(typeof msg === "string" ? msg : JSON.stringify(msg));
   }
   return r.json() as Promise<T>;
 }

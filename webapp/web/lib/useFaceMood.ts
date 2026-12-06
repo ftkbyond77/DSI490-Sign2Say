@@ -5,6 +5,7 @@
 // the face is a hint for the voice, not the main job of the page. Nothing here is sent anywhere except the face crops to /v1/face.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { getDetector } from "./detector";
+import { mediaErrorMessage } from "./camera";
 import { ExpressionModel } from "./expression";
 import { EmotionMeter } from "./holistic";
 
@@ -33,6 +34,7 @@ export function moodOf(rs: Reading[], now: number): VoiceMood {
 export function useFaceMood(enabled: boolean) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [status, setStatus] = useState<FaceStatus>("off");
+  const [errorText, setErrorText] = useState("");          // Thai explanation of a camera failure (permission, no camera, http, …)
   const [mood, setMood] = useState<VoiceMood>(NEUTRAL);
   const [seen, setSeen] = useState(false);                     // a face is in view right now
   const readings = useRef<Reading[]>([]);
@@ -46,7 +48,7 @@ export function useFaceMood(enabled: boolean) {
       try {
         stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 640 }, height: { ideal: 480 } }, audio: false });
       } catch (e) {
-        if (!stop) setStatus((e as DOMException)?.name === "NotAllowedError" ? "denied" : "error");
+        if (!stop) { setErrorText(mediaErrorMessage(e, "camera")); setStatus((e as DOMException)?.name === "NotAllowedError" ? "denied" : "error"); }
         return;
       }
       if (stop) { stream.getTracks().forEach((t) => t.stop()); return; }
@@ -100,5 +102,5 @@ export function useFaceMood(enabled: boolean) {
   /** The mood to send with the sentence being spoken now (computed fresh, not the last rendered value). */
   const snapshot = useCallback((): VoiceMood => (enabled && status === "on" ? moodOf(readings.current, performance.now()) : NEUTRAL), [enabled, status]);
 
-  return { videoRef, status, mood, seen, snapshot };
+  return { videoRef, status, mood, seen, snapshot, errorText };
 }

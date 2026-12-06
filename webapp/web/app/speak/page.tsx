@@ -151,8 +151,7 @@ export default function SpeakPage() {
   const live = faceLive ? face.mood : NEUTRAL;
   const orbMood = phase !== "idle" && used ? used.emotion : live.emotion;
   const busy = phase !== "idle";
-  const faceMsg = face.status === "starting" ? "กำลังเปิดกล้อง…" : face.status === "denied" ? "ไม่ได้รับอนุญาตให้ใช้กล้อง"
-    : face.status === "error" ? "เปิดกล้องไม่ได้" : face.status === "on" && !face.seen ? "ให้กล้องเห็นหน้าและไหล่" : "";
+  const faceMsg = face.status === "starting" ? "กำลังเปิดกล้อง…" : face.status === "denied" || face.status === "error" ? (face.errorText || "เปิดกล้องไม่ได้") : face.status === "on" && !face.seen ? "ให้กล้องเห็นหน้าและไหล่" : "";
 
   return (
     <AppShell>

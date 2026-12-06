@@ -3,6 +3,7 @@
 // catalogue, the idle pose, the render loop (breathing + natural blinks, from reverse_text2sign/service/web/src/main.ts) and playback.
 // Used by /text (full stage), /chat (tile) and /sign/live (picture-in-picture).
 import { useCallback, useEffect, useRef, useState } from "react";
+import { friendlyError } from "@/lib/errors";
 import { api, type AvatarEntry, type IR, type Result } from "./api";
 import type { Avatar as AvatarT, Pose } from "./avatar";
 import type { Motion as MotionT, Player as PlayerT } from "./player";
@@ -92,7 +93,7 @@ export function useAvatar(hostRef: React.RefObject<HTMLDivElement | null>) {
           }
         })();
       } catch (e) {
-        if (alive) setFailed("โหลดตัวละครไม่สำเร็จ: " + (e as Error).message);
+        if (alive) setFailed("โหลดตัวละครไม่สำเร็จ: " + friendlyError(e));
         return;
       }
       // render loop: life (breathing on the chest, blinks when the motion's own face is not blinking), playback, timeline

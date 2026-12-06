@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { openWidestCamera } from "@/lib/camera";
+import { friendlyError } from "@/lib/errors";
 import { parseFaceEvery } from "@/lib/faceCadence";
 import { ExpressionModel } from "@/lib/expression";
 import type { HolisticLandmarker } from "@mediapipe/tasks-vision";
@@ -169,7 +170,7 @@ export default function SignStudio() {
       }
       setProgress({ stage: "done", p: 1 });
       await handle(r);                         // unsure signs are shown as [?] (no guessed word) so the user can teach them
-    } catch (e) { setError(`ประมวลผลไม่สำเร็จ: ${(e as Error).message}`); }
+    } catch (e) { setError(`ประมวลผลไม่สำเร็จ: ${friendlyError(e)}`); }
     finally { setTimeout(() => setProgress(null), 600); }
     return true;
   }, [handle, perfNoFx, request]);
@@ -277,7 +278,7 @@ export default function SignStudio() {
       setCamSize([v.videoWidth, v.videoHeight]);          // the stage takes the camera's own shape (4:3 sensors show their full height)
       set("camera");
       cancelAnimationFrame(rafRef.current); rafRef.current = requestAnimationFrame(loop);
-    } catch (e) { setError(`เปิดกล้องไม่ได้: ${(e as Error).message}`); set("idle"); }
+    } catch (e) { setError((e as Error).message || "เปิดกล้องไม่ได้"); set("idle"); }
   };
 
   const closeCamera = () => {

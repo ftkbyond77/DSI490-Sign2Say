@@ -13,6 +13,9 @@ reverse_text2sign/service/web/dist
 reverse_text2sign/service/web/public/avatar.vrm
 webapp/web/node_modules
 webapp/web/.next
+webapp/web/playwright-report
+webapp/web/test-results
+webapp/web/e2e
 webapp/web/public/mediapipe
 webapp/web/public/models
 **/__pycache__

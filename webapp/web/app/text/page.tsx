@@ -4,8 +4,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import AvatarStage, { KIND_TH } from "@/components/avatar/AvatarStage";
 import AppShell from "@/components/AppShell";
-import { ProgressBar } from "@/components/ui";
+import { ErrorNote, ProgressBar } from "@/components/ui";
 import { api, type AsrResult, type IR, type Unit } from "@/lib/t2s/api";
+import { friendlyError } from "@/lib/errors";
 import { useAsr } from "@/lib/t2s/useAsr";
 import { useAvatar } from "@/lib/t2s/useAvatar";
 
@@ -72,7 +73,7 @@ export default function TextPage() {
       const r = await api.translate(s, lang, 1.0, source, a.avatarId, g, source === "speech" ? asrMeta.current : null);
       a.show(r, true);
       setEdit(null);
-    } catch (e) { setError((e as Error).message); }
+    } catch (e) { setError(friendlyError(e)); }
     finally { setBusy(false); }
   }, [a, busy, grammar, lang, text]);
 
@@ -93,7 +94,7 @@ export default function TextPage() {
   const rerender = async (units: Unit[]) => {
     if (!ir) return;
     const next: IR = { ...ir, units, clauses: [{ text: ir.thai, type: ir.clauses[0]?.type ?? "statement", negated: false, moves: ["แก้ไขโดยผู้ใช้"], units: units.map((_, i) => i) }] };
-    try { await a.render(next); setEdit(null); } catch (e) { setError((e as Error).message); }
+    try { await a.render(next); setEdit(null); } catch (e) { setError(friendlyError(e)); }
   };
   const exportVrma = async () => {
     if (!ir) return;
@@ -102,7 +103,7 @@ export default function TextPage() {
       const link = document.createElement("a");
       link.href = URL.createObjectURL(blob); link.download = "signing.vrma"; link.click();
       setTimeout(() => URL.revokeObjectURL(link.href), 4000);
-    } catch (e) { setError((e as Error).message); }
+    } catch (e) { setError(friendlyError(e)); }
   };
 
   return (
@@ -160,7 +161,7 @@ export default function TextPage() {
               {examples.map((x) => <button key={x} onClick={() => { setText(x); asrMeta.current = null; go("text", x); }}>{x}</button>)}
             </div>
             <div className="meta-row"><span>{text.length}/400 · Ctrl+Enter เพื่อแปล</span>{health && <span><span className={`dot ${health.ok ? "" : "off"}`} style={{ display: "inline-block", width: 8, height: 8, marginRight: 6 }} />{health.text}</span>}</div>
-            {(error || mic.error) && <p className="err">เกิดข้อผิดพลาด: {error || mic.error}</p>}
+            <ErrorNote prefix="เกิดข้อผิดพลาด: " msg={error || mic.error} onRetry={error && text.trim() ? () => go() : undefined} />
           </section>
 
           <section className="card" style={{ animationDelay: ".08s" }}>

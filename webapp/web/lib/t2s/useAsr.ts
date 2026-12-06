@@ -5,6 +5,8 @@
 // correction SUGGESTIONS (accepted with a click, never silent) and a reliability check: an impossible transcript is not signed.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type AsrResult } from "./api";
+import { mediaErrorMessage, mediaUnsupported } from "@/lib/camera";
+import { friendlyError } from "@/lib/errors";
 
 export type AsrState = "idle" | "recording" | "final";
 
@@ -58,6 +60,8 @@ export function useAsr(onFinal: (r: AsrResult) => void, speechDevice = "cpu") {
   const start = useCallback(async (lang: "th" | "en" = "th") => {
     if (rec.current?.state === "recording") { rec.current.stop(); return; }
     setError("");
+    const why = mediaUnsupported("mic");
+    if (why) { setError(why); return; }
     langRef.current = lang;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, noiseSuppression: true, echoCancellation: true } });
@@ -76,7 +80,7 @@ export function useAsr(onFinal: (r: AsrResult) => void, speechDevice = "cpu") {
           runProgress(false);
           setState("idle");
           onFinalRef.current(res);
-        } catch (e) { runProgress(false); setState("idle"); setError("ถอดเสียงไม่สำเร็จ: " + (e as Error).message); }
+        } catch (e) { runProgress(false); setState("idle"); setError("ถอดเสียงไม่สำเร็จ: " + friendlyError(e)); }
       };
       r.start(1000);                                              // a chunk every second → partial recognition
       t0.current = performance.now();
@@ -86,7 +90,7 @@ export function useAsr(onFinal: (r: AsrResult) => void, speechDevice = "cpu") {
         setSeconds(sec);
         if (sec > 30) r.stop();
       }, 250);
-    } catch (e) { setError("เปิดไมโครโฟนไม่ได้: " + (e as Error).message); }
+    } catch (e) { setError(mediaErrorMessage(e, "mic")); }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => () => { clearInterval(timer.current); clearInterval(progTimer.current); if (rec.current?.state === "recording") rec.current.stop(); }, []);

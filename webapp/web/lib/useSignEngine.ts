@@ -5,6 +5,7 @@
 // only the UI moved out, so each screen draws it its own way.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { openWidestCamera } from "@/lib/camera";
+import { friendlyError } from "@/lib/errors";
 import { ExpressionModel, type FaceCrop } from "@/lib/expression";
 import { drawV2 as draw, EmotionMeter, FRAMING_P99, handScale, handsRaised, handsUp, handsUpReal, Normalizer, parts, type Delegate, type Emotion, type LmFrame, type Tone } from "@/lib/holistic";
 import { createDetector, getDetector, preloadDetector, replaceDetector, type Detector } from "@/lib/detector";   // MediaPipe in a Web Worker (main-thread fallback inside)
@@ -53,7 +54,6 @@ export function applyLiveRules(r?: LiveRules) {
   LIVE.preroll = r?.preroll_ms ?? LIVE_PREROLL_MS; LIVE.tail = r?.tail_ms ?? 400;
   LIVE.wristGrace = r?.wrist_grace_ms ?? 0; LIVE.capCut = !!r?.cap_cut;
 }
-const lat = (name: string, t = performance.now()) => { try { console.debug("[lat]", name, Math.round(t)); } catch { /* no console */ } };
 // (measured: a resting-face baseline off by up to ±0.10 per blendshape changed no word, status, probability, sentence or emotion in 24 recorded utterances)
 const sameBaseline = (a: number[] | null, b: number[] | null) => (!a && !b) || (!!a && !!b && a.length === b.length && a.every((x, i) => Math.abs(x - b[i]) <= 0.1));
 const BASELINE_FRAMES = 75;    // resting face (hands down) kept for the experimental question cue
@@ -228,7 +228,7 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
       const bytes = !force && r.audio_wav_b64 ? b64ToBytes(r.audio_wav_b64)
         : !force && pf && pf.key === key ? await pf.p.catch(() => speak(text, o.voice ?? "male", r.speak_emotion, r.speak_intensity))
         : await speak(text, o.voice ?? "male", r.speak_emotion, r.speak_intensity);
-      await playWav(bytes, () => lat("audioStart"));
+      await playWav(bytes);
     } catch (e) { setError(`เล่นเสียงไม่ได้ (${(e as Error).message}) — กดปุ่ม “ฟังเสียง” อีกครั้ง`); }
     finally { setSpeaking(""); }
   }, []);
@@ -244,7 +244,6 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
     dropLive();
     r = { ...r, uid: ++resultSeq.current };        // a stable key: each card keeps its own taught words when a new result is prepended
     setResults((prev) => [r, ...prev].slice(0, 12));
-    lat("result");
     onResultRef.current?.(r);
     resultTap.fn?.("result", r);
     await say(r);
@@ -289,7 +288,7 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
       if (!r) r = await request(frames, w, h, setProgress, undefined, capturePerf, faceCrops);
       setProgress({ stage: "done", p: 1 });
       await handle(r);                         // unsure signs are shown as [?] (no guessed word) so the user can teach them
-    } catch (e) { setError(`ประมวลผลไม่สำเร็จ: ${(e as Error).message}`); }
+    } catch (e) { setError(`ประมวลผลไม่สำเร็จ: ${friendlyError(e)}`); }
     finally { setTimeout(() => setProgress(null), 600); }
     return true;
   }, [handle, request, dropLive]);
@@ -309,7 +308,6 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
     p.catch(() => {});
     specRef.current = { lastUp, baseline, ctrl, p, n: frames.length, tLast: frames.length ? frames[frames.length - 1].t : 0 };
     liveWsRef.current?.pause();                 // the live stream would only compete with this request for the CPU (hands are down: it has nothing new to read)
-    lat("specStart");
     prefetchVoice(p, ctrl);
   }, []);
 
@@ -317,7 +315,6 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
   function prefetchVoice(p: Promise<TranslateResult>, ctrl: AbortController) {
     if (optsRef.current.speak !== "off") warmVoice();     // the voice is ~0.6 s away: wake the GPU now (timing only, the audio is unchanged)
     p.then((r) => {
-      lat("specDone");
       const o = optsRef.current;
       if (ctrl.signal.aborted || o.speak === "off") return;
       const text = spokenText(r, o.minP ?? DEFAULT_OPTS.minP, pronounRef.current);
@@ -342,7 +339,6 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
     const p = translateFramesStream(frames, w, h, optsRef.current, () => {}, baseline, ctrl.signal, undefined, crops);
     p.catch(() => {});
     manualSpecRef.current = { frames, key: manualKey(w, h, crops), baseline, ctrl, p };
-    lat("specStart");
     prefetchVoice(p, ctrl);
   }, []);   // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -462,11 +458,6 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
             const early0 = spec && spec.lastUp === L.lastUp && !spec.ctrl.signal.aborted && sameBaseline(spec.baseline, baseNow) && spec.n === frames.length ? spec.p : undefined;
             const early = early0;
             if (spec && !early) spec.ctrl.abort();
-            lat("handsDown", L.lastUp); lat("end");
-            if (early && spec) {                                                         // the early request must hold exactly the frames the end would send
-              const same = spec.n === frames.length && spec.tLast === (frames.length ? frames[frames.length - 1].t : 0);
-              lat(same ? "endUsesEarly" : "earlyFramesDiffer");
-            }
             L.state = "waiting"; L.pre = []; L.utt = []; L.upSince = 0;
             setLiveState("processing");
             liveWsRef.current?.end();
@@ -505,7 +496,7 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
       expressionFrameRef.current = 0;
       cancelAnimationFrame(rafRef.current); genRef.current++; rafRef.current = requestAnimationFrame(loop);
       return true;
-    } catch (e) { setError(`เปิดกล้องไม่ได้: ${(e as Error).message}`); set("idle"); return false; }
+    } catch (e) { setError((e as Error).message || "เปิดกล้องไม่ได้"); set("idle"); return false; }
   }
   }, [loop]);
 
@@ -547,11 +538,9 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
     if (ms && !ms.ctrl.signal.aborted && ms.frames === frames && frames.length) {      // the early request must be exactly the one sent now
       const rest = restRef.current, baseNow = rest.length >= 10 ? median(rest) : null;
       const same = sameBaseline(ms.baseline, baseNow) && ms.key === manualKey(v.videoWidth, v.videoHeight, exprRef.current.takeCrops(frames[0].t, frames[frames.length - 1].t));
-      lat(same ? "endUsesEarly" : "earlyFramesDiffer");
       if (same) early = ms.p;
     }
     if (ms && !early) ms.ctrl.abort();
-    lat("end");
     await send(frames, v.videoWidth, v.videoHeight, "manual", early);
     set(streamRef.current ? "camera" : "idle");
   };

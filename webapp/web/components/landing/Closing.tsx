@@ -74,7 +74,7 @@ export default function Closing() {
       <footer className="lp-foot">
         <span>© Sign2Say · แปลภาษามือไทย</span>
         <nav aria-label="ลิงก์เพิ่มเติม">
-          <Link href="/vocab">คลังคำ</Link><Link href="/my-signs">ท่าของฉัน</Link><Link href="/classic">โหมดเดิม (สำหรับทดสอบ)</Link>
+          <Link href="/vocab">คลังคำ</Link><Link href="/my-signs">ท่าของฉัน</Link><Link href="/classic">โหมดเดิม (สำหรับทดสอบ)</Link><Link href="/privacy">ความเป็นส่วนตัว</Link>
           <HelpButton className="linkbtn" label="วิธีใช้" />
         </nav>
       </footer>

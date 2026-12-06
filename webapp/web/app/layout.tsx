@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { IBM_Plex_Sans_Thai, Prompt } from "next/font/google";
 import "./globals.css";
+import NetBanner from "@/components/NetBanner";
 
 // the two typefaces of the Figma file: Prompt (headings), IBM Plex Sans Thai (body) — downloaded at build time and served from our origin
 const prompt = Prompt({ subsets: ["thai", "latin"], weight: ["500", "600", "700"], variable: "--font-prompt", display: "swap" });
@@ -19,7 +20,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         {/* the folded side menu is applied before the first paint, so pages do not animate it open → closed on every visit */}
         <script dangerouslySetInnerHTML={{ __html: `try{if(localStorage.getItem("thaislm.sidebar")==="folded")document.documentElement.dataset.sidebar="folded"}catch(e){}` }} />
       </head>
-      <body>{children}</body>
+      <body>{children}<NetBanner /></body>
     </html>
   );
 }
