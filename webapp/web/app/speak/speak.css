@@ -1,0 +1,130 @@
+/* อักษรเป็นเสียง (/speak) — text is the main job (left, large type), the voice is a living orb (right, deep teal stage), the face is a small
+   pebble on the orb's edge: it only tints the voice. Everything is scoped under .spk-* so no other screen is affected. */
+.spk-ready { display: inline-flex; align-items: center; gap: 8px; font-size: 14px; color: var(--ink-3); padding: 6px 12px; border-radius: 999px; background: #fff;
+  border: 1px solid var(--teal-200); }
+.spk-ready::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--amber-300); }
+.spk-ready.ready::before { background: #22c55e; } .spk-ready.down::before { background: var(--rec); }
+
+.spk-grid { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(320px, 420px); grid-template-areas: "compose stage" "history stage";
+  grid-template-rows: auto 1fr; gap: 22px; align-items: start; }
+.spk-compose { grid-area: compose; } .spk-stage { grid-area: stage; } .spk-history { grid-area: history; }
+
+/* ---------------- the stage: orb + face pebble + voice controls */
+.spk-stage { position: sticky; top: 24px; display: flex; flex-direction: column; align-items: center; gap: 18px; padding: 28px 22px 22px; border-radius: 32px;
+  color: var(--teal-50); background: radial-gradient(120% 80% at 50% 30%, #0f6d6e 0%, #064848 55%, #023333 100%); box-shadow: var(--shadow-teal-lg); overflow: hidden; }
+.orb-wrap { position: relative; width: min(100%, 300px); aspect-ratio: 1; display: grid; place-items: center; }
+.orb-btn { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; padding: 0; border: none; border-radius: 50%; background: transparent;
+  transition: transform .4s var(--ease-spring); -webkit-tap-highlight-color: transparent; }
+.orb-btn:hover:not(:disabled) { transform: scale(1.03); }
+.orb-btn:active:not(:disabled) { transform: scale(.97); }
+.orb-btn:disabled { cursor: default; }
+.orb-btn:focus-visible { outline-offset: -10px; }
+.orb-gl { position: absolute; inset: 0; }
+.orb-gl canvas { display: block; }
+.orb-css { width: 72%; height: 72%; margin: 14%; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #c9f1ec 0%, #5fbfb8 35%, #0e7c7d 75%);
+  box-shadow: 0 0 60px rgba(143, 214, 208, .35); animation: breathe 4s ease-in-out infinite; }
+/* sound ripples behind the orb while it speaks */
+.orb-ring { position: absolute; inset: 14%; border-radius: 50%; border: 1.5px solid rgba(207, 230, 230, .35); opacity: 0; pointer-events: none; }
+.orb-wrap.speaking .orb-ring { animation: spk-ripple 1.8s var(--ease-out) infinite; }
+.orb-wrap.speaking .orb-ring.r2 { animation-delay: .9s; }
+@keyframes spk-ripple { from { opacity: .8; transform: scale(.9); } to { opacity: 0; transform: scale(1.35); } }
+
+/* the face pebble: a small round camera on the orb's lower-left edge */
+.pebble { position: absolute; z-index: 2; left: 2%; bottom: 4%; width: 84px; height: 84px; border-radius: 50%; overflow: hidden; display: grid; place-items: center;
+  background: rgba(0, 40, 40, .7); color: var(--teal-200); border: 3px solid rgba(207, 230, 230, .25); box-shadow: 0 8px 22px rgba(0, 20, 20, .45);
+  transition: border-color .4s, transform .35s var(--ease-spring), box-shadow .4s; }
+.pebble video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; transform: scaleX(-1); opacity: 0; transition: opacity .4s; }
+.pebble.on video { opacity: 1; }
+.pebble.on { transform: scale(1.04); }
+.pebble.on.seen { border-color: var(--mood, #8fd6d0); box-shadow: 0 0 0 4px color-mix(in srgb, var(--mood, #8fd6d0) 30%, transparent), 0 8px 22px rgba(0, 20, 20, .45); }
+.pebble-badge { position: absolute; right: -2px; bottom: -2px; z-index: 1; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center;
+  font-size: 17px; background: #fff; box-shadow: 0 2px 8px rgba(0, 0, 0, .25); animation: pop .35s var(--ease-spring); }
+.pebble-off { position: relative; opacity: .75; }
+.mood-neutral { --mood: #8fd6d0; } .mood-happy { --mood: #ffd166; } .mood-sad { --mood: #9cc3ff; } .mood-angry { --mood: #ff8a80; }
+.mood-surprise { --mood: #c9b6ff; } .mood-fear { --mood: #a5b4fc; } .mood-disgust { --mood: #c5e48b; }
+
+.stage-line { margin: 0; min-height: 24px; font-size: 16px; text-align: center; color: var(--teal-100); }
+.stage-line b { color: #fff; font-weight: 600; }
+.stage-line .muted { color: rgba(207, 230, 230, .7); }
+.stage-ctrl { width: 100%; display: flex; flex-direction: column; gap: 12px; }
+.voice-seg { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; padding: 4px; border-radius: 16px; background: rgba(0, 30, 30, .45); border: 1px solid rgba(102, 178, 178, .25); }
+.voice-seg button { height: 44px; border: none; border-radius: 12px; background: transparent; color: var(--teal-100); font-weight: 500; font-size: 15px;
+  transition: background-color .25s, color .25s; }
+.voice-seg button.on { background: var(--teal-50); color: var(--teal-800); font-weight: 600; }
+.voice-seg button:disabled { cursor: default; }
+.face-switch { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 16px; background: rgba(0, 30, 30, .35); cursor: pointer; font-size: 15px; }
+.face-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.face-switch .track { flex: none; width: 46px; height: 26px; border-radius: 999px; background: rgba(207, 230, 230, .25); position: relative; transition: background-color .25s; }
+.face-switch .track i { position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: transform .3s var(--ease-spring); }
+.face-switch.on .track { background: #2bb3a8; }
+.face-switch.on .track i { transform: translateX(20px); }
+.face-switch input:focus-visible + .track { outline: 3px solid var(--teal-300); outline-offset: 2px; }
+.face-switch small { display: block; font-size: 12.5px; color: rgba(207, 230, 230, .75); }
+
+/* ---------------- the composer */
+.spk-compose { display: flex; flex-direction: column; gap: 14px; padding: 22px; border-radius: 28px; background: #fff; border: 1px solid var(--teal-200); box-shadow: var(--shadow-teal-sm); }
+.compose-box { position: relative; }
+.compose-box textarea { width: 100%; min-height: 168px; resize: vertical; border: none; outline: none; padding: 6px 40px 6px 4px; background: transparent;
+  font-family: var(--head); font-weight: 500; font-size: clamp(22px, 2.2vw, 28px); line-height: 1.45; color: var(--ink); }
+.compose-box textarea::placeholder { color: var(--ink-4); }
+.compose-box:focus-within { box-shadow: 0 2px 0 var(--teal-300); }
+.compose-box .clear { position: absolute; top: 4px; right: 0; width: 34px; height: 34px; border: none; border-radius: 50%; background: var(--teal-50); color: var(--ink-3);
+  font-size: 20px; line-height: 1; }
+.compose-box .clear:hover { background: var(--teal-100); color: var(--ink); }
+.phrases { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 4px; scrollbar-width: thin; mask-image: linear-gradient(90deg, #000 92%, transparent); }
+.phrases button { flex: none; padding: 8px 14px; border-radius: 999px; border: 1px solid var(--teal-200); background: var(--teal-50); color: var(--teal-800); font-size: 14.5px;
+  transition: background-color .2s, border-color .2s; }
+.phrases button:hover { background: var(--teal-100); border-color: var(--teal-300); }
+.compose-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.compose-foot .count { color: var(--ink-4); font-size: 13px; }
+.compose-foot .count.near { color: var(--amber-700); }
+.spk-go { min-width: 148px; height: 56px; border-radius: 20px; font-size: 18px; }
+.spk-go img { filter: brightness(0) invert(1); }
+.spk-go.is-stop { background: var(--rose-950); }
+.spk-go .spk-sq { width: 14px; height: 14px; border-radius: 3px; background: #fff; }
+.spk-error { margin: 0; padding: 10px 14px; border-radius: 14px; background: #fff1f2; color: #9f1239; font-size: 14px; }
+
+/* ---------------- history */
+.spk-history { display: flex; flex-direction: column; gap: 10px; }
+.spk-history h2 { font-size: 18px; font-weight: 600; color: var(--ink-2); }
+.spk-history .empty { margin: 0; color: var(--ink-4); font-size: 14px; }
+.spk-history ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.spk-history li { display: flex; align-items: stretch; gap: 4px; border-radius: 18px; background: #fff; border: 1px solid var(--teal-100); transition: border-color .2s, box-shadow .2s; }
+.spk-history li:hover { border-color: var(--teal-200); }
+.spk-history li.playing { border-color: var(--teal-300); box-shadow: 0 0 0 3px var(--teal-100); }
+.say-again { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 12px 16px; border: none; background: transparent; text-align: left; }
+.say-again .t { font-size: 16px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.say-again .meta { font-size: 12.5px; color: var(--ink-4); }
+.say-again:disabled { cursor: default; opacity: .6; }
+.row-act { display: flex; align-items: center; gap: 2px; padding-right: 8px; }
+.row-act button { width: 36px; height: 36px; border: none; border-radius: 10px; background: transparent; color: var(--ink-3); display: grid; place-items: center; font-size: 20px; }
+.row-act button:hover { background: var(--teal-50); color: var(--teal-800); }
+
+/* ---------------- tablet / phone: the voice becomes a compact strip on top, the text box follows, the speak button stays reachable */
+@media (max-width: 1100px) { .spk-grid { grid-template-columns: minmax(0, 1fr) 340px; } }
+@media (max-width: 980px) {
+  .spk-grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "stage" "compose" "history"; grid-template-rows: none; gap: 16px; }
+  .spk-stage { position: relative; top: 0; display: grid; grid-template-columns: 150px minmax(0, 1fr); grid-template-areas: "orb ctrl" "line line";
+    align-items: center; gap: 10px 16px; padding: 16px; border-radius: 26px; }
+  .orb-wrap { grid-area: orb; width: 150px; }
+  .stage-ctrl { grid-area: ctrl; }
+  .stage-line { grid-area: line; font-size: 15px; }
+  .pebble { width: 58px; height: 58px; left: -4px; bottom: -4px; border-width: 2px; }
+  .pebble-badge { width: 24px; height: 24px; font-size: 14px; }
+  .kbd-hint { display: none; }
+}
+@media (max-width: 640px) {
+  .spk-title h1 { font-size: 28px; }
+  .spk-stage { grid-template-columns: 112px minmax(0, 1fr); }
+  .orb-wrap { width: 112px; }
+  .pebble { width: 50px; height: 50px; }
+  .voice-seg button { height: 40px; font-size: 14px; }
+  .face-switch { padding: 8px 10px; font-size: 14px; gap: 10px; }
+  .spk-compose { padding: 16px; border-radius: 24px; }
+  .compose-box textarea { min-height: 120px; }
+  /* the speak button follows the thumb: pinned to the bottom of the screen while the composer is in view */
+  .compose-foot { position: sticky; bottom: 0; margin: 0 -16px -16px; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); background: #fff;
+    border-radius: 0 0 24px 24px; border-top: 1px solid var(--teal-100); }
+  .spk-go { min-width: 0; flex: 1; max-width: 220px; }
+}
+@media (prefers-reduced-motion: reduce) { .orb-wrap.speaking .orb-ring { animation: none; } }

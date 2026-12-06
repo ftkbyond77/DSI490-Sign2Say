@@ -10,6 +10,7 @@ const NAV = [
   { href: "/sign", label: "แปลภาษามือ", icon: "hand-white-22", on: "nav-hand-on" },
   { href: "/video", label: "แปลวิดีโอ", icon: "nav-video" },
   { href: "/text", label: "แปลข้อความเป็นท่า", icon: "nav-text" },
+  { href: "/speak", label: "อักษรเป็นเสียง", icon: "nav-speak" },
   { href: "/chat", label: "บทสนทนา", icon: "nav-chat" },
   { href: "/my-signs", label: "ท่าของฉัน", icon: "nav-star", badge: true },
   { href: "/vocab", label: "คลังคำ", icon: "nav-book" },
@@ -36,6 +37,7 @@ function Nav({ compact = false }: { compact?: boolean }) {
 
 const TIPS: Record<string, string> = {
   "/text": "พิมพ์ทีละประโยคสั้น ๆ แตะคำในลำดับภาษามือเพื่อดูท่านั้นซ้ำ และลดความเร็วได้ถ้าดูไม่ทัน",
+  "/speak": "กด Enter เพื่อพูดทันที เปิด “ใช้สีหน้า” แล้วทำหน้าตามอารมณ์สักครู่ก่อนกดพูด เสียงจะออกมาตามสีหน้านั้น",
   "/chat": "ผลัดกันพูดทีละคน ผู้ใช้ภาษามือลดมือเมื่อจบประโยค อีกคนรอให้อวาตาร์ทำท่าจบก่อนตอบ",
   "/my-signs": "สอนคำละ 2–3 ครั้ง ระบบจะจำท่าของคุณได้แม่นขึ้น",
   "/video": "คลิปที่ดีที่สุด: หนึ่งประโยคต่อคลิป เห็นตัวถึงเอว มือทั้งสองข้างอยู่ในกรอบ แสงพอ",

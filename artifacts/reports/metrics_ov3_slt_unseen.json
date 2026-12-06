@@ -1,0 +1,54 @@
+{
+ "rid_blind": {
+  "raw_order_all_words": {
+   "BLEU-1": 6.63,
+   "BLEU-2": 1.37,
+   "BLEU-4": 0.5,
+   "chrF++": 11.93,
+   "exact": 0.0,
+   "n": 30
+  },
+  "llm_reorder_all_words": {
+   "BLEU-1": 6.29,
+   "BLEU-2": 2.3,
+   "BLEU-4": 0.65,
+   "chrF++": 12.42,
+   "exact": 0.0,
+   "n": 30
+  },
+  "product_gate0_8_text": {
+   "BLEU-1": 0.07,
+   "BLEU-2": 0.02,
+   "BLEU-4": 0.01,
+   "chrF++": 5.94,
+   "exact": 0.0,
+   "n": 30
+  }
+ },
+ "tsl51_blind": {
+  "raw_order_all_words": {
+   "BLEU-1": 89.19,
+   "BLEU-2": 49.22,
+   "BLEU-4": 16.14,
+   "chrF++": 57.42,
+   "exact": 0.2,
+   "n": 30
+  },
+  "llm_reorder_all_words": {
+   "BLEU-1": 90.98,
+   "BLEU-2": 75.94,
+   "BLEU-4": 61.01,
+   "chrF++": 79.06,
+   "exact": 0.633,
+   "n": 30
+  },
+  "product_gate0_8_text": {
+   "BLEU-1": 73.5,
+   "BLEU-2": 38.26,
+   "BLEU-4": 17.93,
+   "chrF++": 50.59,
+   "exact": 0.167,
+   "n": 30
+  }
+ }
+}
