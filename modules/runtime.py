@@ -52,9 +52,95 @@ def ort_providers(device="cpu"):
     return [(p, ORT_OPTS[p]) if p in ORT_OPTS else p, "CPUExecutionProvider"]
 
 
+def gcn_matmul(model):
+    """Exact graph rewrite for the CPU (phase-4 latency): every ST-GCN Einsum "nkctv,kvw->nctw" with a constant adjacency A becomes
+    Transpose(x → n c t k v) · Reshape(n c t (k v)) · MatMul(A reshaped to (k v) w) — the same weights and the same sum. ONNX Runtime's
+    Linux CPU Einsum kernel is slow for this pattern (sign-api container: 57 % of the encoder pass, 292 of 512 ms at T = 140; the old
+    "docker encoder 2x slower than the host"). Measured bit-identical outputs (max |diff| 0.0, T 30-400, batch 1/4;
+    scripts/latency_opt/encoder_matmul.py). `model` = onnx.ModelProto (changed in place) → number of rewritten nodes."""
+    from onnx import helper, numpy_helper
+    g = model.graph
+    init = {t.name: t for t in g.initializer}
+    nodes, n_rw = [], 0
+    for n in g.node:
+        eq = next((a.s.decode() for a in n.attribute if a.name == "equation"), None) if n.op_type == "Einsum" else None
+        if eq != "nkctv,kvw->nctw" or n.input[1] not in init:
+            nodes.append(n)
+            continue
+        A = numpy_helper.to_array(init[n.input[1]])                         # [k, v, w]
+        k, v, w = A.shape
+        an, sh, p = n.input[1] + "_kv_w", n.name + "_shape", n.name
+        if an not in init:
+            init[an] = numpy_helper.from_array(np.ascontiguousarray(A.reshape(k * v, w)), an)
+            g.initializer.append(init[an])
+        g.initializer.append(numpy_helper.from_array(np.array([0, 0, 0, k * v], np.int64), sh))
+        nodes += [helper.make_node("Transpose", [n.input[0]], [p + "_tr"], name=p + "_tr", perm=[0, 2, 3, 1, 4]),
+                  helper.make_node("Reshape", [p + "_tr", sh], [p + "_rs"], name=p + "_rs"),
+                  helper.make_node("MatMul", [p + "_rs", an], list(n.output), name=p + "_mm")]
+        n_rw += 1
+    if n_rw:
+        del g.node[:]
+        g.node.extend(nodes)
+        used = {i for nd in g.node for i in nd.input}
+        keep = [t for t in g.initializer if t.name in used]
+        del g.initializer[:]
+        g.initializer.extend(keep)
+    return n_rw
+
+
+GCN_MM_VERSION = 1      # bump when gcn_matmul changes → the saved rewrites are ignored
+
+
+def _derived_path(path, onnx_version):
+    """Where the rewritten encoder of `path` is kept (phase 4 · opt2): next to it in a .derived/ folder, keyed by the source file's size + mtime,
+    the rewrite version and the onnx version — a new model / new code never meets an old rewrite. Only inside the model-cache volume
+    (modules/model_sync.py: a folder with .sync.json); a mounted read-only folder → None (rewrite in memory at every start, as in phase 4).
+    THAISLM_ENC_CACHE=0 = never."""
+    p = Path(path)
+    if os.environ.get("THAISLM_ENC_CACHE", "1") == "0" or not (p.parent / ".sync.json").exists() and not (p.parent.parent / ".sync.json").exists():
+        return None
+    st = p.stat()
+    import hashlib
+    k = hashlib.sha1(f"{p.name}|{st.st_size}|{st.st_mtime_ns}|gcn{GCN_MM_VERSION}|onnx{onnx_version}".encode()).hexdigest()[:12]
+    return p.parent / ".derived" / f"{p.stem}.gcnmm-{k}.onnx"
+
+
+def _fast_model(path, prov):
+    """The model to hand to ONNX Runtime: on the CPU provider, the gcn_matmul-rewritten graph as bytes (when the `onnx` package is installed
+    and the graph has the pattern); otherwise the file path unchanged. THAISLM_ENC_MM=0 = always the original file (rollback)."""
+    want = prov[0][0] if isinstance(prov[0], tuple) else prov[0]
+    if want != "CPUExecutionProvider" or os.environ.get("THAISLM_ENC_MM", "1") == "0":
+        return str(path)
+    try:
+        import onnx
+        cached = _derived_path(path, onnx.__version__)
+        if cached is not None and cached.exists():               # opt2: the rewritten graph saved at an earlier start (same bytes as below)
+            return str(cached)
+        m = onnx.load(str(path))
+        if not any(n.op_type == "Einsum" for n in m.graph.node) or not gcn_matmul(m):
+            return str(path)
+        data = m.SerializeToString()
+        if cached is not None:
+            try:
+                cached.parent.mkdir(exist_ok=True)
+                tmp = cached.with_suffix(f".tmp{os.getpid()}")
+                tmp.write_bytes(data)
+                os.replace(tmp, cached)
+            except OSError:                                        # read-only model folder (a bind mount): rewrite at every start, as before
+                pass
+        return data
+    except Exception as e:  # noqa: BLE001  (no onnx package, a graph >2 GB, …) → the original file, exactly as before
+        print(f"onnxruntime: GCN MatMul rewrite skipped for {Path(path).name} ({e})")
+        return str(path)
+
+
 def ort_session(path, so, prov):
     """InferenceSession on `prov`; a GPU provider that fails to start (driver, unsupported op) → CPU instead of an error."""
     import onnxruntime as ort
+    if Path(path).name.startswith("encoder") and Path(path).suffix == ".onnx":
+        src = _fast_model(path, prov)
+        if not isinstance(src, str) or src != str(path):          # rewritten bytes, or the saved rewrite (a file with those same bytes)
+            return ort.InferenceSession(src, so, providers=prov)
     try:
         s = ort.InferenceSession(str(path), so, providers=prov)
     except Exception as e:  # noqa: BLE001
@@ -200,6 +286,65 @@ class Bank:
         else:
             top = top1
         out = np.full((len(S), self.n_concepts), -2.0, np.float32)
+        out[:, self.concepts_present] = top
+        return out
+
+
+class FormBank:
+    """v11 bank scoring (prompt-opt-v11 §1B.3), same interface as Bank (.scores → [N, C], -2 where a concept has no example):
+
+        s(c) = max over forms f of c [ 0.5·cos(q, proto_f) + 0.5·mean top-2 cos(q, exemplars_f of DIFFERENT signers) ] − λ / √n_signers(f)
+
+    proto_f = mean of the per-signer means of form f (L2-normalised); the exemplar term takes each signer's best clip and averages the
+    two best signers (one signer: its best clip). λ shrinks forms seen from few people (the attractor rule: กลับ with 1 clip took 42/47
+    "ไป"). A word with one form and λ = 0 differs from Bank only by the prototype half and the one-best-clip-per-signer rule."""
+
+    def __init__(self, Z, c, n_concepts, signer, form=None, lam=0.0, allowed=None, w_proto=0.5):
+        Z, c = np.asarray(Z, np.float32), np.asarray(c, np.int64)
+        signer = np.asarray(signer).astype(str)
+        form = np.zeros(len(c), np.int64) if form is None else np.asarray(form, np.int64)
+        keep = np.ones(len(c), bool) if allowed is None else np.isin(c, np.asarray(sorted(allowed)))
+        Z, c, signer, form = Z[keep], c[keep], signer[keep], form[keep]
+        Z = Z / (np.linalg.norm(Z, axis=1, keepdims=True) + 1e-8)
+        cell_key = np.array([f"{a}|{b}|{s}" for a, b, s in zip(c, form, signer)])
+        o = np.lexsort((cell_key, form, c))
+        self.Z, self.c, self.form, self.signer = Z[o], c[o], form[o], signer[o]
+        ck = cell_key[o]
+        self.cell_starts = np.r_[0, np.flatnonzero(ck[1:] != ck[:-1]) + 1]               # (concept, form, signer) cells
+        cell_c, cell_f = self.c[self.cell_starts], self.form[self.cell_starts]
+        fk = cell_c * 1000 + cell_f
+        self.form_starts = np.r_[0, np.flatnonzero(fk[1:] != fk[:-1]) + 1]               # forms over cells
+        self.form_c = cell_c[self.form_starts]
+        self.n_sign = np.diff(np.r_[self.form_starts, len(self.cell_starts)])
+        self.cell_seg = np.repeat(np.arange(len(self.form_starts)), self.n_sign)
+        protos = []
+        for i, a in enumerate(self.form_starts):
+            b = self.form_starts[i + 1] if i + 1 < len(self.form_starts) else len(self.cell_starts)
+            ms = []
+            for j in range(a, b):
+                x0 = self.cell_starts[j]; x1 = self.cell_starts[j + 1] if j + 1 < len(self.cell_starts) else len(self.Z)
+                m = self.Z[x0:x1].mean(0); ms.append(m / (np.linalg.norm(m) + 1e-8))
+            p = np.mean(ms, 0); protos.append(p / (np.linalg.norm(p) + 1e-8))
+        self.P = np.stack(protos).astype(np.float32)
+        self.cstarts = np.r_[0, np.flatnonzero(self.form_c[1:] != self.form_c[:-1]) + 1]  # concepts over forms
+        self.concepts_present = self.form_c[self.cstarts]
+        self.n_concepts, self.lam, self.w_proto = n_concepts, lam, w_proto
+        self.starts = self.cstarts                                                      # (Bank compatibility)
+
+    def form_scores(self, Q):
+        Q = np.asarray(Q, np.float32)
+        S = Q @ self.Z.T
+        cell = np.maximum.reduceat(S, self.cell_starts, axis=1)                          # each signer's best clip
+        t1 = np.maximum.reduceat(cell, self.form_starts, axis=1)
+        is_max = cell >= t1[:, self.cell_seg] - 1e-7
+        t2 = np.maximum.reduceat(np.where(is_max, -2.0, cell), self.form_starts, axis=1)
+        ex = np.where(t2 > -1.5, (t1 + t2) / 2, t1)
+        return self.w_proto * (Q @ self.P.T) + (1 - self.w_proto) * ex - self.lam / np.sqrt(self.n_sign)[None]
+
+    def scores(self, Q, topm=2):
+        F = self.form_scores(Q)
+        top = np.maximum.reduceat(F, self.cstarts, axis=1)
+        out = np.full((len(F), self.n_concepts), -2.0, np.float32)
         out[:, self.concepts_present] = top
         return out
 

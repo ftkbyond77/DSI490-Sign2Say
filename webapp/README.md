@@ -1,8 +1,27 @@
 # ThaiSLM web demo — sign → Thai text → speech, in the browser
 
 ```bash
-docker compose up --build        # from the repository root; then open http://localhost:8080
+./start.sh          # every system (Windows: in Git Bash or WSL), from the repository root; then open http://localhost:8080
 ```
+
+## Any machine: auto-detect
+
+`start.sh` → `scripts/autodetect.py` (run in a throw-away `python:3.11-slim-bookworm` container, so it measures what the
+containers really get — Docker Desktop's VM on macOS / Windows; no Python needed on the machine) → `docker-compose.override.yml` →
+`docker compose up --build`. Compose merges that override by itself, so plain `docker compose up --build` keeps the detected setup.
+
+| detected | result |
+|---|---|
+| `docker run --gpus all` works, x86-64 (Windows + WSL 2, Linux + nvidia-container-toolkit) | tts = CUDA image + 1 reserved GPU (speech v4 on the GPU) — the old default, config identical |
+| no NVIDIA GPU (any Mac, Intel / AMD laptops, CPU servers), or ARM (Apple Silicon, Windows on ARM, Graviton) | tts = `webapp/tts/Dockerfile.cpu`: native on amd64 + arm64, the same MMS voice the GPU image falls back to without a GPU |
+| CPUs (incl. a `--cpus` / cgroup quota) | `FACE_THREADS` (max 2), reverse-speech threads (max 4) scale down on small machines, never above the old values |
+| memory | sign-api workers / ONNX threads already size themselves inside the container (`SIGN_WORKERS`, `ORT_THREADS` auto); the launcher warns when Docker's memory is too small and says where to raise it |
+| disk, Git LFS pointers | warnings before a build that would fail / models that cannot load |
+
+Options: `-d` and any `docker compose up` option · `--detect` (write the override only) · `--lan` (+ `docker-compose-override/lan-https.yml`) ·
+`--native-tts` (tts runs natively, e.g. the v4 voice on the Mac CPU via `TTS-Lab/run_tts_native.sh`, ~20 s per new sentence) · `THAISLM_GPU=0|1` forces the GPU decision.
+Your own values (shell / `.env`) always win over the detected ones. Delete `docker-compose.override.yml` for the portable defaults; by hand:
+`docker compose -f docker-compose.yml -f docker-compose-override/gpu.yml up --build` (NVIDIA) or `… -f docker-compose-override/cpu.yml …` (force CPU).
 
 ## v8: one site for both directions (Figma “ThaiSLM v2”)
 
@@ -12,7 +31,8 @@ http://localhost:8080:
 | path | screen (Figma) | what it does |
 |---|---|---|
 | `/` | v2-D หน้าแรก | choose the direction (3 steps each) or the two-person room; วิธีใช้ |
-| `/sign` | v2-C แอปเมนูข้าง | camera: โหมดสด / บันทึกเอง / อัปโหลดวิดีโอ · latest + previous result · tap a [?] word to teach it · ตั้งค่า (all the options below) |
+| `/sign` | v2-C แอปเมนูข้าง | camera: โหมดสด / บันทึกเอง · latest + previous result (words, speech, face class) · tap a [?] word to teach it · ตั้งค่า (all the options below) |
+| `/video` | แปลวิดีโอ | a video file: it plays with the landmark overlay while the same extractor as the camera reads it (≥ 15 frames per second of video; slower playback on a slow machine), then words + speech + face class; tap a word's stretch to replay it. Engine `lib/useVideoEngine.ts`; server extraction as the fallback for codecs the browser cannot play |
 | `/sign/live` | v2-B กล้องเต็มจอ | live mode full screen, big caption, history, reply box → the avatar answers in a picture-in-picture |
 | `/text` | v2-E ข้อความ → ภาษามือ | type or speak (Thai / English) → sign order (TSL grammar / Thai order) → 3D avatar with timeline, speed, characters; details: confidence, provenance, editor, .vrma |
 | `/chat` | v2-A ห้องสนทนา | signer on the camera (teal bubbles, spoken) ⇄ the other person types / speaks (coral bubbles, signed by the avatar) |
@@ -37,8 +57,8 @@ the `tts` service: `models/Speech-model-v4-TTS` on the GPU (youthful male / fema
 |---|---|---|
 | **บันทึกเอง** (record) | เปิดกล้อง → เริ่ม → sign a sentence → หยุด → ประมวลผล | landmarks of the recorded frames go to the API; the result (words, sentence) is shown and spoken |
 | **โหมดสด** (live) | เปิดกล้อง → choose โหมดสด → raise your hands and sign; put them down to finish | hands up = an utterance starts, hands down for 1.5 s (setting: 0.9 / 1.5 / 2.5 s — longer if you sign word by word) = it ends and is translated + spoken automatically, again and again. A hand raise shorter than 0.6 s is skipped quietly |
-| **อัปโหลดวิดีโอ** | pick a video file | the video is processed by MediaPipe **in your browser** (same path as the camera) |
-| **ให้เซิร์ฟเวอร์แยกจุด** | pick a video file | the server extracts the landmarks (same MediaPipe model in Python) |
+| **แปลวิดีโอ** (`/video`) | pick or drop a video file | the clip plays while MediaPipe reads it **in your browser** (the camera's detector, hand fill and face crops); the request follows the model's live-mode rules and is sent as soon as the hands are down, so the answer is usually ready when the clip ends |
+| **ให้เซิร์ฟเวอร์แยกจุด** | `/video`, when the browser cannot decode the file | the server extracts the landmarks (same MediaPipe model in Python; slower) |
 
 Options (remembered in this browser):
 
@@ -81,7 +101,7 @@ know (nearest learned word).
 **v7.4 (camera & cards):** the camera opens in its full-sensor mode (native aspect, often 4:3 — the widest and tallest view it has, zoom at minimum) and the stage takes that shape; hands are drawn as their 21 tracked points (the model's input), no boxes; the face box shows the live expression from a trained model (face-api FaceExpressionNet on the MediaPipe face crop, ~7 ms, ≤ 7×/s; blendshape rules only if it cannot load), e.g. “😊 ยิ้ม → มีความสุข”. Result cards have a stable identity, so a word taught on one card stays on that card when new results arrive (before, the ✓ moved to the newest card).
 
 **v7.3 (after real webcam tests):** a word is shown, spoken and used in the sentence only when its calibrated P(correct) ≥ 0.8
-(`models/spotting.json` "accept_min"; 0.7 on branch pitty — same precision, ~2× more confirmed words, see pitty/TUNING_REPORT.md); others appear as **[?]** (no guessed word) — click one, pick or type the word you signed,
+(`models/spotting.json` "accept_min"; 0.7 on branch pitty — same precision, ~2× more confirmed words); others appear as **[?]** (no guessed word) — click one, pick or type the word you signed,
 and it is remembered for you. Live mode ignores movements shorter than 1.2 s / with < 0.6 s of hands up (scratching, adjusting) and
 uses the body's wrist points too, so a hand that drops out for a moment no longer ends the sentence; hand drop-outs ≤ 0.5 s are
 interpolated (`hand_gap_s`). Saved settings were reset (an earlier "full vocabulary + both alphabets" setting made it slow and
@@ -95,7 +115,7 @@ browser ─ camera → MediaPipe Holistic (WASM, @mediapipe/tasks-vision 1.0.1) 
    │  POST /api/v1/translate/stream {frames, width, height, vocab, llm, speak, face_question, face_baseline}
    ▼
 gateway (nginx :8080) ──/───► web       Next.js 16 (React 19) UI
-                     ├─/api/► sign-api  FastAPI + ONNX Runtime + NumPy (stateless — `docker compose up --scale sign-api=3`)
+                     ├─/api/► sign-api  Go front door ─(Unix socket, binary tensors)─► N Python workers: FastAPI app + ONNX Runtime + NumPy
                      └─/tts/► tts       FastAPI + Speech v4 (ThonburianTTS fine-tuned, GPU; MMS-TTS Thai CPU fallback)
 sign-api → tts (internal) when speak=true · sign-api → OpenAI (optional) for the sentence layer
 ```
@@ -104,8 +124,8 @@ sign-api → tts (internal) when speak=true · sign-api → OpenAI (optional) fo
 |---|---|---|---|
 | gateway | `webapp/gateway/nginx.conf` | nginx:1.27-alpine | one origin (camera needs a secure context → localhost is fine; use HTTPS in production); resolves scaled replicas through Docker DNS |
 | web | `webapp/web` | node:22-alpine (Next.js standalone) | serves MediaPipe WASM + the `.task` model from its own origin |
-| sign-api | `webapp/api` | python:3.11-slim | mounts `./models` read-only (`THAISLM_MODELS_DIR` to use another model folder) |
-| tts | `webapp/tts` | pytorch 2.7 CUDA runtime + f5-tts | `SPEECH_MODEL_DIR` (default `models/Speech-model-v4-TTS`) mounted; MMS voice + Vocos baked in; GPU reserved (CPU: `docker-compose.cpu.yml`) |
+| sign-api | `webapp/api` (+ `webapp/api/go`) | python:3.11-slim + a static Go binary | mounts `./models` read-only (`THAISLM_MODELS_DIR` to use another model folder). Go front door (`SIGN_FRONT=go`, default): routing, JSON → tensors, a pool of warm Python workers (`worker.py` imports the unchanged `app.py`), supervisor + health + restart, bounded worker memory. `SIGN_FRONT=python` = the old single `uvicorn app:app` (rollback, no rebuild). State: `GET /api/v1/front` |
+| tts | `webapp/tts` | pytorch 2.7 CUDA runtime + f5-tts | `SPEECH_MODEL_DIR` (default `models/Speech-model-v4-TTS`) mounted; MMS voice + Vocos baked in; GPU reserved when detected (`docker-compose-override/gpu.yml`); else `Dockerfile.cpu` (python 3.11 + CPU torch 2.7.0, amd64 / arm64) |
 
 API reference: `GET /api/v1/health · /api/v1/info · /api/v1/vocab`, `POST /api/v1/translate`, `POST /api/v1/translate/video`
 (multipart `file`), and the same two as `…/stream` (NDJSON: `{"stage","p"}` progress lines, then `{"result"}`; the gateway does
@@ -116,6 +136,10 @@ is not exposed through the gateway by default; run `docker compose exec sign-api
 
 * sign-api is stateless and CPU-only → horizontal scaling behind the gateway (or any load balancer / Cloud Run / k8s HPA); a GPU
   node can serve the same image with `onnxruntime-gpu` and `ORT_DEVICE=cuda`.
+* Inside one container the Go front door runs `SIGN_WORKERS` Python workers (empty = auto: 1 per 6 CPUs and ≈ 3.5 GB RAM each after 4 GB
+  for the rest of the stack — a 7.5 GB laptop gets 1, a 16 GB / 12-thread machine 2). More workers = more people translating at the
+  same time (measured, 3 users: throughput +22 %, p50 3.3 → 2.3 s with 2 workers); a crashed worker is restarted while the others keep serving.
+  Results are bit-identical to the Python-only service (`scripts/latency_opt/go_front_check.py`, `go_front_tensors.py`).
 * Pose extraction runs on the user's device, so server cost per request is small (one encoder pass per utterance + a few windows).
 * Models are a mounted volume: a new bank (new words / signers) is a file swap, no rebuild.
 

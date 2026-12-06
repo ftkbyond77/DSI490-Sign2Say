@@ -28,15 +28,23 @@ def _gelu(x):
     return 0.5 * x * (1.0 + np.tanh(0.7978845608 * (x + 0.044715 * x ** 3)))
 
 
-def span_features(H, wins, q):
-    """[N, 4·768+1] features of N spans of one sequence (attention pool with query q, mean, first, last, log length) — vectorised
-    with cumulative sums (softmax over a span = exp(a − max over the sequence), exact up to float rounding)."""
+def span_prefix(H, q):
+    """The per-sequence part of span_features: the frame states as float32 and the cumulative sums every span is read from. It depends on
+    the sequence only, so one utterance's many span-head calls (decoder windows, merge / split tests, jittered readings) can share it."""
     H = np.asarray(H, np.float32)
-    W = np.asarray(wins, np.int64).reshape(-1, 2)
     a = H @ q
     e = np.exp((a - a.max()).astype(np.float64))[:, None]
     H64 = H.astype(np.float64); z = np.zeros((1, H.shape[1]))
     cs = np.concatenate([z, np.cumsum(H64, 0)]); ce = np.concatenate([z, np.cumsum(e * H64, 0)]); cw = np.concatenate([[0.0], np.cumsum(e[:, 0])])
+    return H, cs, ce, cw
+
+
+def span_features(H, wins, q, pre=None):
+    """[N, 4·768+1] features of N spans of one sequence (attention pool with query q, mean, first, last, log length) — vectorised
+    with cumulative sums (softmax over a span = exp(a − max over the sequence), exact up to float rounding).
+    pre = span_prefix(H, q) of this same sequence (computed here when not given; identical numbers either way)."""
+    H, cs, ce, cw = pre if pre is not None else span_prefix(H, q)
+    W = np.asarray(wins, np.int64).reshape(-1, 2)
     s_, t_ = W[:, 0], W[:, 1]
     L = (t_ - s_).astype(np.float32)[:, None]
     attn = (ce[t_] - ce[s_]) / np.maximum((cw[t_] - cw[s_])[:, None], 1e-30)
@@ -49,12 +57,24 @@ class SpanHeadNP:
     def __init__(self, path):
         z = np.load(path)
         self.p = {k: z[k].astype(np.float32) for k in z.files}
+        self._last = None
+
+    def _prefix(self, H):
+        """span_prefix of H, kept for the last sequence seen: one utterance calls the head hundreds of times with the same H object
+        (latency: the prefix sums were ~40 % of the head's time). Same numbers as recomputing them. One tuple, read and replaced in
+        single steps, so concurrent requests on a shared pipeline never pair one utterance's sums with another's frames."""
+        last = self._last
+        if last is not None and last[0] is H and last[1] == H.shape:
+            return last[2]
+        pre = span_prefix(H.astype(np.float32), self.p["q"])
+        self._last = (H, H.shape, pre)
+        return pre
 
     def __call__(self, H, wins):
         if not len(wins):
             return np.zeros((0, D), np.float32)
         p = self.p
-        X = span_features(H.astype(np.float32), wins, p["q"])
+        X = span_features(None, wins, p["q"], pre=self._prefix(H))
         h = _gelu(_ln(X, p["ln_g"], p["ln_b"]) @ p["W1"] + p["b1"]) @ p["W2"] + p["b2"]
         z = h + X[:, D:2 * D]
         return z / (np.linalg.norm(z, axis=1, keepdims=True) + 1e-9)

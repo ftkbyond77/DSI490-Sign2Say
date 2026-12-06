@@ -7,17 +7,44 @@ export type FerSummary = { expression: string; confidence: number; valid_frac: n
 export type FaceFer = { ok: boolean; model?: string; n_frames?: number; latency_ms?: number; summary: FerSummary; per_segment: FerSummary[]; sign_modified: false;
   track?: { t: number; expression: string; confidence: number; valid: boolean }[]; error?: string };
 
-/** One short line for the face branch's reading of a result ("สีหน้า (จากภาพ): ประหลาดใจ 62%"), or "" when the branch gave nothing. Display only. */
+export const FACE_TH: Record<string, string> = { neutral: "เป็นกลาง", happy: "มีความสุข", sad: "เศร้า", angry: "โกรธ", surprise: "ประหลาดใจ", fear: "กลัว", disgust: "รังเกียจ", unknown: "ไม่แน่ใจ" };
+export const FACE_CLASS: Record<string, string> = { neutral: "Neutral", happy: "Happy", sad: "Sad", angry: "Angry", surprise: "Surprise", fear: "Fear", disgust: "Disgust", unknown: "Unknown" };
+export const FACE_ICON: Record<string, string> = { neutral: "😐", happy: "😊", sad: "😢", angry: "😠", surprise: "😮", fear: "😨", disgust: "😖", unknown: "❔" };
+
+/** One short line for the face branch's reading of a result ("สีหน้า (จากภาพ): Surprise · ประหลาดใจ 62%"), or "" when the branch gave nothing. Display only. */
 export function ferCue(f?: FaceFer): string {
   if (!f?.ok) return "";
-  const s = f.summary, th: Record<string, string> = { neutral: "เป็นกลาง", happy: "มีความสุข", sad: "เศร้า", angry: "โกรธ", surprise: "ประหลาดใจ", fear: "กลัว", disgust: "รังเกียจ" };
-  return s.expression === "unknown" ? "สีหน้า (จากภาพ): ไม่แน่ใจ" : `สีหน้า (จากภาพ): ${th[s.expression] ?? s.expression} ${Math.round(s.confidence * 100)}%`;
+  const s = f.summary;
+  return s.expression === "unknown" ? "สีหน้า (จากภาพ): Unknown · ไม่แน่ใจ" : `สีหน้า (จากภาพ): ${FACE_CLASS[s.expression] ?? s.expression} · ${FACE_TH[s.expression] ?? s.expression} ${Math.round(s.confidence * 100)}%`;
+}
+
+/** The face class of a result, for the card: the face model's summary (face_fer) when it answered, else the sign pipeline's face cue
+ *  (blendshapes, r.face.emotion). `near` = the most likely class when the model said "unknown" (shown as a hint, never as the answer).
+ *  `perWord[i]` = the face model's class during the i-th sign (segments without transitions), when it has one. Display only. */
+export type FaceClassInfo = { cls: string; conf: number | null; source: "model" | "cue"; near?: { cls: string; p: number }; perWord: (FerSummary | null)[] };
+export function faceClass(r: TranslateResult): FaceClassInfo | null {
+  const f = r.face_fer;
+  const signsIdx = r.segments.map((s, i) => (s.status !== "transition" ? i : -1)).filter((i) => i >= 0);
+  if (f?.ok) {
+    const s = f.summary;
+    let near: FaceClassInfo["near"];
+    if (s.expression === "unknown" && s.probs) {
+      const top = Object.entries(s.probs).sort((a, b) => b[1] - a[1])[0];
+      if (top) near = { cls: top[0], p: top[1] };
+    }
+    const per = f.per_segment?.length === r.segments.length ? signsIdx.map((i) => f.per_segment[i] ?? null) : [];
+    return { cls: s.expression, conf: s.expression === "unknown" ? null : s.confidence, source: "model", near, perWord: per };
+  }
+  const e = r.face?.affect?.emotion ?? r.face?.emotion;
+  if (e) return { cls: e, conf: r.face?.affect?.confidence ?? null, source: "cue", perWord: [] };
+  return null;
 }
 
 export type Segment = { t0: number; t1: number; status: "accepted" | "uncertain" | "unknown" | "transition"; word: string; p: number; candidates: string[];
   candidate_scores?: { word: string; score?: number | null }[]; emb?: string; kind?: "sign" | "letter"; hand_frac?: number };
 export type TranslateResult = {
   uid?: number;                 // client-side identity of one result card (never from the server)
+  edit?: import("./sentence").WordEdit;   // client-side: the user's word edit applied with “ปรับคำ” (never from the server)
   title?: string;
   duration_s: number;
   sentence: string;
@@ -84,14 +111,22 @@ async function readStream(r: Response, onProgress: OnProgress): Promise<Translat
   }
 }
 
-export async function translateFramesStream(frames: LmFrame[], width: number, height: number, o: Options, onProgress: OnProgress,
-  faceBaseline?: number[] | null, signal?: AbortSignal, capturePerf?: { mode: "default" | "nofx"; fps?: number; face_every?: number },
-  faceCrops?: FaceCrop[]): Promise<TranslateResult> {
+type CapturePerf = { mode: "default" | "nofx"; fps?: number; face_every?: number };
+
+/** The body of /v1/translate(/stream) — one builder, so a request sent early can be checked against the one the screen would send now. */
+export function translateBody(frames: LmFrame[], width: number, height: number, o: Options, faceBaseline?: number[] | null, capturePerf?: CapturePerf,
+  faceCrops?: FaceCrop[]) {
   const t0 = frames.length ? frames[0].t : 0;
-  const body = { frames: frames.map((f) => ({ ...f, t: f.t - t0 })), width, height, vocab: o.vocab, llm: o.llm, speak: o.speak !== "off",
+  return { frames: frames.map((f) => ({ ...f, t: f.t - t0 })), width, height, vocab: o.vocab, llm: o.llm, speak: o.speak !== "off",
     speak_min_p: o.minP ?? 0.8, voice: o.voice ?? "male", face_question: o.faceQuestion, face_baseline: faceBaseline ?? null, user_bank: userBank(), alphabet: o.alphabet,
     ...(faceCrops?.length ? { face_crops: faceCrops } : {}),
     ...(capturePerf ? { perf_mode: capturePerf.mode, client_fps: capturePerf.fps, face_every: capturePerf.face_every } : {}) };
+}
+
+export async function translateFramesStream(frames: LmFrame[], width: number, height: number, o: Options, onProgress: OnProgress,
+  faceBaseline?: number[] | null, signal?: AbortSignal, capturePerf?: CapturePerf,
+  faceCrops?: FaceCrop[]): Promise<TranslateResult> {
+  const body = translateBody(frames, width, height, o, faceBaseline, capturePerf, faceCrops);
   onProgress({ stage: "upload", p: 0.01 });
   return readStream(await fetch("/api/v1/translate/stream", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal }), onProgress);
 }
@@ -156,6 +191,11 @@ export async function info() {
 export async function vocabList(): Promise<string[]> {
   const v = await check(await fetch("/api/v1/vocab"));
   return [...(v.concepts as string[]), ...Array.from({ length: 26 }, (_, i) => String.fromCharCode(65 + i))];
+}
+
+/** Phase 4: wake the voice's GPU (laptop clocks drop when idle) right before a sentence is coming; fire-and-forget, never throws. */
+export function warmVoice(): void {
+  try { fetch("/tts/v1/warm", { method: "POST", keepalive: true }).catch(() => {}); } catch { /* old server / offline */ }
 }
 
 /** Speak a text (a "[?]" or "…" in it = a pause / soft hum). Throws a readable message when the voice cannot answer. */

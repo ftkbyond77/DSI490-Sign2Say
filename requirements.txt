@@ -15,10 +15,8 @@ onnx>=1.16                     # scripts/export_onnx.py
 transformers==4.51.3           # mT5 encoder config · DINOv2 (signer identity) · MMS-TTS Thai voice
 sentencepiece==0.2.0
 pythainlp>=5.0                 # Thai word frequencies (word prior) · word tokenizer (harvest)
-umap-learn>=0.5                # lab.ipynb latent-space plots
 matplotlib>=3.8
 pillow>=10
-nbformat>=5                    # lab.ipynb
 nbclient>=0.10
 openai>=1.40                   # optional: sentence layer + lexicon synonym checks (OPENAI_API_KEY in .env); rules fallback without it
 yt-dlp>=2026.1                 # scripts/harvest_words.py (public sign-language lessons)

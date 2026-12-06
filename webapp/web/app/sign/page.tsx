@@ -1,5 +1,5 @@
 "use client";
-// v2-C — แปลภาษามือ: camera on the left (live mode / manual recording / upload), the latest result in teal, the previous one, and the
+// v2-C — แปลภาษามือ: camera on the left (live mode / manual recording; video files → /video), the latest result in teal, the previous one, and the
 // “teach your sign” prompt on the right.
 import Link from "next/link";
 import { useEffect, useState } from "react";
@@ -7,9 +7,13 @@ import AppShell, { greeting } from "@/components/AppShell";
 import SettingsSheet, { QuickOptions } from "@/components/SettingsSheet";
 import { CamToggle, CameraFeed, Dot, Seen, statusOf } from "@/components/sign/CameraView";
 import LiveWords from "@/components/sign/LiveWords";
-import Words, { cues, shownText, useSigns } from "@/components/sign/Words";
+import Words, { cues, useSigns } from "@/components/sign/Words";
+import { AdjustButtons, cardText, SentenceAdjusted, useWordEdit } from "@/components/sign/Adjust";
+import FaceClass from "@/components/sign/FaceClass";
+import Tutorial from "@/components/tutorial/Tutorial";
 import { Ic, ProgressBar, Sentence } from "@/components/ui";
 import type { TranslateResult } from "@/lib/api";
+import { sayable } from "@/lib/shown";
 import { useSignEngine, useSignSettings, type SignEngine } from "@/lib/useSignEngine";
 
 export default function SignPage() {
@@ -85,7 +89,9 @@ export default function SignPage() {
         </section>
       </div>
       <datalist id="vocab-list">{e.vocab.map((w) => <option key={w} value={w} />)}</datalist>
-      {showSettings && <SettingsSheet s={settings} model={e.model} onClose={() => setShowSettings(false)} onServerFile={(f) => e.onFile(f, true)} />}
+      {showSettings && <SettingsSheet s={settings} model={e.model} quick onClose={() => setShowSettings(false)} />}
+      {/* first visit: the tutorial opens by itself; afterwards it waits in the round button at the bottom right */}
+      <Tutorial />
     </AppShell>
   );
 }
@@ -94,15 +100,10 @@ function countUnsure(r: TranslateResult) {
   return r.segments.filter((s) => s.status !== "transition" && s.status !== "accepted").length;
 }
 
-/** The three buttons under the camera (v2-C “เริ่มโหมดสด · บันทึกเอง · อัปโหลดวิดีโอ”), which follow what the camera is doing. */
+/** The buttons under the camera (โหมดสด · บันทึกเอง; video files have their own page, /video), which follow what the camera is doing. */
 function Actions({ e }: { e: SignEngine }) {
   const busy = e.status === "processing" || e.status === "loading";
   const recording = e.status === "recording" || e.status === "recorded";
-  const upload = (
-    <label className={`btn secondary file ${busy ? "disabled" : ""}`}>อัปโหลดวิดีโอ
-      <input type="file" accept="video/*" disabled={busy} onChange={(ev) => { const f = ev.target.files?.[0]; if (f) e.onFile(f); ev.target.value = ""; }} />
-    </label>
-  );
   return (
     <div className="mode-box">
       {/* which mode the camera is in is always visible; switching never closes the camera */}
@@ -121,7 +122,6 @@ function Actions({ e }: { e: SignEngine }) {
           : e.status === "recording" ? <button className="btn rec" onClick={e.stopRec}>■ หยุดบันทึก</button>
           : e.status === "recorded" ? <><button className="btn" onClick={e.process}>แปลท่าที่บันทึก</button><button className="btn secondary" onClick={e.startRec}>บันทึกใหม่</button></>
           : <button className="btn coral" onClick={e.startRec} disabled={busy}>● เริ่มบันทึก</button>}
-        {!recording && upload}
         {e.camOn && !recording && <button className="btn secondary" onClick={e.closeCamera}>ปิดกล้อง</button>}
       </div>
     </div>
@@ -129,33 +129,43 @@ function Actions({ e }: { e: SignEngine }) {
 }
 
 function Latest({ r, e }: { r: TranslateResult; e: SignEngine }) {
-  const { text, tentative } = shownText(r, e.minP);
+  const { words: text, sentence, tentative, edited } = cardText(r, e.minP, e.pronoun);
   const signs = useSigns(r);
-  const c = cues(r);
+  const w = useWordEdit(r, e.adjust);
+  const c = cues(r, false);           // the face class has its own row below
   const speaking = !!e.speaking;
+  const say = sayable(sentence);
   return (
     <article className="latest">
-      <span className="cap">ผลล่าสุด{r.title && r.title !== "camera" ? ` · ${r.title}` : ""}{tentative && text ? " · ยังไม่มั่นใจ" : ""}</span>
+      <span className="cap">ผลล่าสุด{r.title && r.title !== "camera" ? ` · ${r.title}` : ""}{edited ? " · แก้ไขแล้ว" : tentative && text ? " · ยังไม่มั่นใจ" : ""}</span>
       <p className={`sentence ${tentative || !text ? "tentative" : ""}`}>
-        {text ? <Sentence text={text} /> : signs.length ? `เห็น ${signs.length} ท่า แต่ยังไม่มั่นใจว่าเป็นคำอะไร — แตะ [?] เพื่อบอกคำที่ทำจริง` : "ไม่พบท่ามือ — ยกมือให้อยู่ในกรอบแล้วลองอีกครั้ง"}
+        {text ? <Sentence text={text} /> : signs.length ? (edited ? "ลบคำออกหมดแล้ว — กด “ย้อนกลับ” แล้ว “ปรับคำ” เพื่อนำคำกลับมา" : `เห็น ${signs.length} ท่า แต่ยังไม่มั่นใจว่าเป็นคำอะไร — แตะ [?] เพื่อบอกคำที่ทำจริง`) : "ไม่พบท่ามือ — ยกมือให้อยู่ในกรอบแล้วลองอีกครั้ง"}
       </p>
-      <Words r={r} onTeal vocab={e.vocab} minP={e.minP} />
+      <Words r={r} onTeal vocab={e.vocab} minP={e.minP} edit={w.chips} />
+      <SentenceAdjusted text={say ? sentence : ""} onTeal />
+      <FaceClass r={r} onTeal minP={e.minP} />
       {c.length > 0 && <div className="cues">{c.map((x) => <span key={x}>{x}</span>)}</div>}
-      {text && <button className={`listen ${speaking ? "on" : ""}`} onClick={() => e.say(r, true)} disabled={speaking}>
-        <Ic n="speaker-teal" />{speaking ? "กำลังพูด…" : "ฟังเสียง"}</button>}
+      {(say || signs.length > 0) && <div className="say-row">
+        {say && <button className={`listen ${speaking ? "on" : ""}`} onClick={() => e.say(r, true)} disabled={speaking}>
+          <Ic n="speaker-teal" />{speaking ? "กำลังพูด…" : "ฟังเสียง"}</button>}
+        {signs.length > 0 && <AdjustButtons w={w} />}
+      </div>}
+      {w.dirty && <small className="adjust-hint">แก้คำแล้ว — กด “ปรับคำ” เพื่อใช้กับประโยคและเสียง</small>}
     </article>
   );
 }
 
 function Previous({ r, e, label }: { r: TranslateResult; e: SignEngine; label?: string }) {
-  const { text } = shownText(r, e.minP);
+  const { words: text, sentence } = cardText(r, e.minP, e.pronoun);
   const n = useSigns(r).length;
   return (
     <article className="prev">
-      <span className="cap">{label ?? (r.title && r.title !== "camera" ? r.title : "ก่อนหน้า")}
-        {text && <button onClick={() => e.say(r, true)}>ฟังอีกครั้ง</button>}</span>
+      <span className="cap">{label ?? (r.title && r.title !== "camera" ? r.title : "ก่อนหน้า")}{r.edit ? " · แก้ไขแล้ว" : ""}
+        {sayable(sentence) && <button onClick={() => e.say(r, true)}>ฟังอีกครั้ง</button>}</span>
       <p className="sentence">{text ? <Sentence text={text} /> : n ? `ยังไม่มั่นใจ ${n} ท่า` : "ไม่พบท่ามือ"}</p>
-      <Words r={r} vocab={e.vocab} minP={e.minP} />
+      <Words r={r} vocab={e.vocab} minP={e.minP} edit={r.edit} />
+      <SentenceAdjusted text={sayable(sentence) ? sentence : ""} />
+      <FaceClass r={r} perWord={false} />
     </article>
   );
 }

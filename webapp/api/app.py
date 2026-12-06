@@ -1,7 +1,7 @@
 """ThaiSLM sign-api — FastAPI micro-service: landmarks (or a video) → Thai words / sentence (+ speech via the tts service).
 
   POST /v1/translate         JSON {frames:[{t, pose, lh, rh, face, bs}], width, height, vocab?, llm?, speak?, face_question?, face_baseline?}
-                             (browser MediaPipe)
+                             (browser / phone MediaPipe; the phone sends it with Content-Encoding: gzip)
   POST /v1/translate/video   multipart file=<video>  (?vocab=conversation&llm=1&speak=0&face_question=0)          (server MediaPipe)
   …/stream                   the same two endpoints as NDJSON: {"stage", "p"} progress lines, then {"result": …}
   WS   /v1/live              v10 streaming: {"hw": [H, W], "vocab"?, "alphabet"?} once, then one {t, pose, lh, rh, face, bs} per camera
@@ -35,7 +35,7 @@ import time
 from pathlib import Path
 
 import httpx
-from fastapi import FastAPI, File, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import Depends, FastAPI, File, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
@@ -47,7 +47,10 @@ if __package__:
 else:
     from request_cache import save_request
 
-MODEL_DIR = Path(os.environ.get("THAISLM_MODELS", "/app/models"))
+from modules.model_sync import local_copy
+
+# opt2: the mounted model folders are read from their verified copy on the model-cache volume (MODEL_CACHE; Windows bind mounts read slowly)
+MODEL_DIR = local_copy(Path(os.environ.get("THAISLM_MODELS", "/app/models")), label="sign", log=logging.getLogger("sign-api").warning)
 TTS_URL = os.environ.get("TTS_URL", "http://tts:8001")
 TTS_URLS = [u.strip() for u in TTS_URL.split(",") if u.strip()]             # v10: GPU voice first, CPU voice as the fallback
 MAX_FRAMES = int(os.environ.get("MAX_FRAMES", 25 * 60))
@@ -68,6 +71,8 @@ def pipe(vocab="conversation", llm=True) -> SignPipeline:
 
 
 FACE_FER_DIR = os.environ.get("THAISLM_FACE_FER", "")      # v11 face branch: expression from the face picture (models/face-model-*-v1), independent of the sign model
+if FACE_FER_DIR and Path(FACE_FER_DIR).is_dir():
+    FACE_FER_DIR = str(local_copy(Path(FACE_FER_DIR), label="face", log=logging.getLogger("sign-api").warning))
 _face = None
 _face_pool = None
 
@@ -79,25 +84,76 @@ def face_branch():
         _face = False
         if FACE_FER_DIR and (Path(FACE_FER_DIR) / "config.json").exists():
             try:
-                from concurrent.futures import ThreadPoolExecutor
                 from modules.face_fer import FaceBranch
                 _face = FaceBranch(FACE_FER_DIR, threads=int(os.environ.get("FACE_THREADS", "2")))
-                _face_pool = ThreadPoolExecutor(1, thread_name_prefix="face")      # the face work never runs on the sign thread
+                _face_pool = _FacePool()                                            # the face work never runs on the sign thread
                 logging.getLogger("sign-api").info("face_branch=%s providers=%s", _face.model.version, _face.model.sess.get_providers())
             except Exception as e:  # noqa: BLE001
                 logging.getLogger("sign-api").error("face branch unavailable: %s", e)
     return _face or None
 
 
+class _FacePool:
+    """The face thread (2026-12-04): ONE worker (FaceBranch keeps per-call state), a priority queue instead of a FIFO.
+    - a translate's face pass (prio 0) runs before waiting live overlay calls (prio 1): it no longer queues behind them;
+    - a waiting call whose caller gave up is cancelled by the caller and skipped (live calls of several clients keep their FIFO order);
+    - each future gets `started` (an Event set when it begins), so a caller can bound the QUEUE wait separately from the run.
+    Same calls on the same inputs as before → the same answers; only the order of waiting work changes."""
+
+    def __init__(self):
+        import heapq, itertools, threading
+        self._h, self._n, self._cv, self._heapq = [], itertools.count(), threading.Condition(), heapq
+        threading.Thread(target=self._run, name="face", daemon=True).start()
+
+    def submit(self, fn, *a, prio=0, **kw):
+        from concurrent.futures import Future
+        import threading
+        fut = Future(); fut.started = threading.Event()
+        fut.add_done_callback(lambda f: f.started.set())      # a cancelled call wakes its waiter at once
+        with self._cv:
+            self._heapq.heappush(self._h, (prio, next(self._n), fut, fn, a, kw))
+            self._cv.notify()
+        return fut
+
+    def _run(self):
+        while True:
+            with self._cv:
+                while not self._h:
+                    self._cv.wait()
+                _, _, fut, fn, a, kw = self._heapq.heappop(self._h)
+            if not fut.set_running_or_notify_cancel():
+                continue
+            fut.started.set()
+            try:
+                fut.set_result(fn(*a, **kw))
+            except BaseException as e:  # noqa: BLE001
+                fut.set_exception(e)
+
+
+FACE_RUN_S = float(os.environ.get("FACE_RUN_S", "4"))       # a live call that has STARTED is waited for this long (it is not stopped anyway)
+
+
 def _face_call(fn, *a, timeout=float(os.environ.get("FACE_TIMEOUT_S", "3")), **kw):
-    """Run a face-branch call on its own thread with a deadline. Any failure / timeout = None (the caller answers `unknown`); never raises."""
+    """Run a face-branch call on the face thread. timeout bounds the wait in the QUEUE; once the call runs, its answer is waited for (up to
+    FACE_RUN_S). Before 2026-12-04 the deadline covered queue + run: a live call slower than 1.5 s (CPU shared with the browser's MediaPipe)
+    was abandoned while still running, the next call queued behind it and missed its deadline too, and from then on EVERY overlay call
+    failed while the face thread stayed 100 % busy on answers nobody read (and each translate's face pass waited behind them).
+    Any failure / timeout = None (the caller answers `unknown`); never raises."""
     fb = face_branch()
     if fb is None or _face_pool is None:
         return None
+    fut = None
     try:
-        return _face_pool.submit(getattr(fb, fn), *a, **kw).result(timeout=timeout)
+        t0 = time.perf_counter()
+        fut = _face_pool.submit(getattr(fb, fn), *a, prio=1 if fn == "live" else 0, **kw)
+        if not fut.started.wait(timeout):
+            raise TimeoutError("queued")
+        # live overlay: a started call is waited for (its answer is the next label); other calls keep the old total deadline
+        return fut.result(timeout=FACE_RUN_S if fn == "live" else max(0.0, timeout - (time.perf_counter() - t0)))
     except Exception as e:  # noqa: BLE001
-        logging.getLogger("sign-api").warning("face branch %s failed or timed out: %s", fn, e)
+        if fut is not None:
+            fut.cancel()            # not started yet → never runs
+        logging.getLogger("sign-api").warning("face branch %s failed or timed out: %s", fn, type(e).__name__ if not str(e) else e)
         return None
 
 
@@ -107,7 +163,23 @@ def warm():
         fb = face_branch()
         if fb is not None:
             import numpy as np
-            fb.live([dict(t=0.0, g=np.full(2304, 128, np.uint8), side_px=80)])                  # first-call latency
+            w = dict(t=0.0, g=np.full(2304, 128, np.uint8), side_px=80)
+            if getattr(fb.model, "wants_96", False):         # ravhead-v1: the 96x96 AffectNet net too, else the first live call (1.5 s deadline) times out
+                w["g96"] = np.full(9216, 128, np.uint8)
+            fb.live([w])                                                                          # first-call latency
+            # phase 4: also one full batch (16 distinct crops = the nets' chunk): the first LARGE batch ran ~3x slower per crop (202 vs 75 ms), so the
+            # first live calls missed their 1.5 s deadline and queued up on the face thread (first translate after start: 11-36 s)
+            rng = np.random.default_rng(0)
+            fb.live([dict(t=0.2 * i, g=rng.integers(60, 200, 2304, dtype=np.uint8), side_px=80,
+                          **({"g96": rng.integers(60, 200, 9216, dtype=np.uint8)} if "g96" in w else {})) for i in range(16)])
+            # cold start (2026-12-03): the first sentences' face pass (prepare = every crop of the utterance in one call: the 48x48 net takes the
+            # whole batch at once) still ran cold after ready — each new large batch size paid its start-up, the translate waited for it
+            # (FACE_TIMEOUT_S) and the first live calls queued behind it and timed out. One utterance-sized pass per typical size here (distinct
+            # crops: the crop cache would skip repeats). Same nets, same calls as a request; the results are thrown away.
+            for n in (24, 48, 96):
+                cr = [dict(t=0.1 * i, g=rng.integers(60, 200, 2304, dtype=np.uint8), side_px=80,
+                           **({"g96": rng.integers(60, 200, 9216, dtype=np.uint8)} if "g96" in w else {})) for i in range(n)]
+                fb.finish(fb.prepare(cr, 0.0), [dict(t0=0.0, t1=0.1 * n)])
     except Exception as e:  # noqa: BLE001
         print("face warm-up skipped:", e)
     p = pipe()
@@ -122,6 +194,19 @@ def warm():
         kpi, sc, present = rng.uniform(0.3, 0.7, (T, 133, 2)).astype(np.float32), np.ones((T, 133), np.float32), np.ones(T, bool)
         prob, H = p._tag(kpi, sc, present)
         p._spot(kpi, sc, prob, present, H)
+        # cold start (2026-12-03): random frames give no sign segment, so the reading stages (span head over segments, hand descriptors,
+        # landmark encoder, calibration, letter spelling) still ran for the first time on the user's first signs (spotting 0.6-0.9 s vs
+        # 0.2-0.35 s warm). A tagger pattern with sign-like onsets makes back() produce segments, at three utterance lengths. Results unused.
+        for T in (200, 120, 300):
+            kpi, sc, present = rng.uniform(0.3, 0.7, (T, 133, 2)).astype(np.float32), np.ones((T, 133), np.float32), np.ones(T, bool)
+            _, H = p._tag(kpi, sc, present)
+            fake = np.tile(np.float32([0.9, 0.05, 0.05]), (T, 1))
+            for a in range(10, T - 30, 45):
+                fake[a] = [0.02, 0.9, 0.08]; fake[a + 1:a + 28] = [0.02, 0.08, 0.9]
+            segs, _, _ = p.back(dict(kpi=kpi, sc=sc, present=present, prob=fake, H=H, f=1.0))
+            segs = p._spell(kpi, sc, H, segs, p.spot_all.get("alphabet", "en") if p.spot_all.get("alphabet", "off") != "off" else "en")
+            if p.span is not None and segs:
+                p.span(H, [(s["f0"], max(s["f1"], s["f0"] + 1)) for s in segs])
     except Exception as e:  # noqa: BLE001
         print("warm-up (utterance) skipped:", e)
 
@@ -133,6 +218,7 @@ class Frame(BaseModel):
     rh: list[list[float]] = []
     face: list[list[float]] = []
     bs: list[float] = []
+    fl: list[int] = Field([], description="phase 4: [left, right] = 1 when that hand came from the browser's full-frame hand fill (not Holistic)")
 
 
 class FaceCrop(BaseModel):
@@ -271,6 +357,8 @@ def _public(result):
                             candidates=[c["word"] for c in s["candidates"][:5]],     # words only: the web shows them in the [?] menu
                             candidate_scores=[dict(word=c["word"], score=c.get("score"), ai_prob=c.get("ai_prob"), pose_score=c.get("pose_score"), fused_score=c.get("fused_score")) for c in s["candidates"][:5]],
                             **({"symbolic": s["symbolic"]} if "symbolic" in s else {}),
+                            # v11 (additive; absent for v10): three-way decision KNOWN-SURE / KNOWN-AMBIGUOUS / UNKNOWN + its alternatives
+                            **({"decision": s["decision"], "alternatives": s.get("alternatives", []), "p_known": s.get("p_known")} if "decision" in s else {}),
                             **({"hand_frac": s["hand_frac"]} if "hand_frac" in s else {}),
                             # the personal sign memory learns from this embedding: never from a sign nobody saw the hands of (it would teach "ฉัน" / "กิน" for a hand-less wrist)
                             **({"emb": _vec_to_b64(s["emb"])} if "emb" in s and s.get("hand_frac", 1.0) >= 0.5 else {}))
@@ -338,6 +426,14 @@ def face_info():
                 wants_96=bool(getattr(fb.model, "wants_96", False)), wants_pts=bool(getattr(fb, "brow", None)), providers=fb.model.sess.get_providers())
 
 
+@app.get("/health/live")
+@app.get("/health/ready")
+def health_probe():
+    """sign-api loads + warms everything inside the server's start-up (the port opens only when it is done; the gateway answers an explained
+    503 "starting" until then), so a process that answers is a ready one."""
+    return dict(ok=True, loaded=[f"{k[0]}{'+llm' if k[1] else ''}" for k in _pipes])
+
+
 @app.get("/v1/health")
 def health():
     return dict(ok=True, models=str(MODEL_DIR), loaded=[f"{k[0]}{'+llm' if k[1] else ''}" for k in _pipes], face=(face_branch().model.version if face_branch() else None))
@@ -348,7 +444,39 @@ def info():
     cfg = read_json(MODEL_DIR / "config.json")
     p = pipe()
     return dict(version=cfg.get("version"), built=cfg.get("built"), concepts_full=len(p.concepts), bank_clips=int(len(p.bank.c)),
-                conversation_concepts=int(len(p.bank.concepts_present)), llm=bool(os.environ.get("OPENAI_API_KEY")), extractor="MediaPipe Holistic 1.0.1")
+                conversation_concepts=int(len(p.bank.concepts_present)), llm=bool(os.environ.get("OPENAI_API_KEY")), extractor="MediaPipe Holistic 1.0.1", live=cfg.get("live"))   # v12: live-mode rules shipped by the model (null = v10 rules)
+
+
+# ----------------------------------------------------------------------------- v12 prompted live capture (prompt-opt-v12 §1I)
+# The page /sign/live?script=<name> shows prompts and uploads the CONTINUOUS landmark stream of the session (landmarks only, never video)
+# in chunks → cache/live_labeled/<session>/part_<seq>.json.gz. Read-only for the model: nothing here changes recognition.
+_REPO = next((q for q in Path(__file__).resolve().parents if (q / "artifacts").is_dir()), Path(__file__).resolve().parent)   # repo checkout or /app
+_CAPTURE_DIR = Path(os.environ.get("THAISLM_CAPTURE_DIR") or (_REPO / "cache" / "live_labeled"))      # docker: /app/live_labeled (mounted)
+_SCRIPT_DIR = Path(os.environ.get("THAISLM_SCRIPT_DIR") or (_REPO / "artifacts" / "eval" / "live_scripts"))   # docker: /app/live_scripts (mounted)
+_SAFE = re.compile(r"^[A-Za-z0-9_\-]{1,80}$")
+
+
+@app.get("/v1/capture/script/{name}")
+def capture_script(name: str):
+    if not _SAFE.match(name):
+        raise HTTPException(400, "bad script name")
+    f = _SCRIPT_DIR / f"{name}.json"
+    if not f.exists():
+        raise HTTPException(404, f"no script {name} (python main.py live-capture script --name {name})")
+    return json.loads(f.read_text(encoding="utf-8"))
+
+
+@app.post("/v1/capture/chunk")
+def capture_chunk(body: dict):
+    import gzip
+    sess, seq = str(body.get("session", "")), int(body.get("seq", -1))
+    if not _SAFE.match(sess) or seq < 0:
+        raise HTTPException(400, "bad session / seq")
+    d = _CAPTURE_DIR / sess
+    d.mkdir(parents=True, exist_ok=True)
+    with gzip.open(d / f"part_{seq:05d}.json.gz", "wt", encoding="utf-8") as f:
+        json.dump(body, f, ensure_ascii=False)
+    return dict(ok=True, session=sess, seq=seq, frames=len(body.get("frames") or []))
 
 
 @app.get("/v1/vocab")
@@ -356,13 +484,34 @@ def vocab():
     return read_json(MODEL_DIR / "vocab_conversation.json")
 
 
-def _attach_face_fer(out, crops):
+def _start_face_fer(crops):
+    """Phase 4: the face nets over the utterance's crops start on the face thread BEFORE the sign pipeline runs (they do not need the sign
+    result; measured in the real browser: 0.7-2.9 s that used to come after the sign work). → a future of FaceBranch.prepare, or None."""
+    fb = face_branch()
+    if not crops or fb is None or _face_pool is None:
+        return None
+    try:
+        return _face_pool.submit(fb.prepare, crops, 0.0, prio=0)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _attach_face_fer(out, crops, started=None):
     """Late fusion: the face branch's expression track / per-sign summary go under their own key `face_fer`. Nothing the sign pipeline
-    produced (segments, sentence, language, face cues) is read for anything but the segment times, and nothing of it is changed."""
+    produced (segments, sentence, language, face cues) is read for anything but the segment times, and nothing of it is changed.
+    started = _start_face_fer(crops) (the nets already running): wait for it with the same deadline as before, counted from now."""
     if not crops or face_branch() is None:
         return
     segs = [dict(t0=s["t0"], t1=s["t1"]) for s in out.get("segments", [])]
-    res = _face_call("process", crops, segs, 0.0)
+    if started is not None:
+        try:
+            res = face_branch().finish(started.result(timeout=float(os.environ.get("FACE_TIMEOUT_S", "3"))), segs)
+        except Exception as e:  # noqa: BLE001  (timeout / failure = no face_fer key, exactly as _face_call)
+            started.cancel()                                # not started yet → never runs (it would only delay the next calls)
+            logging.getLogger("sign-api").warning("face branch process failed or timed out: %s", type(e).__name__ if not str(e) else e)
+            res = None
+    else:
+        res = _face_call("process", crops, segs, 0.0)
     if res is not None:
         res["track"] = res.get("track", [])[:240]
         out["face_fer"] = res
@@ -383,8 +532,19 @@ def _check(req: TranslateRequest):
 SAVE_DIR = os.environ.get("THAISLM_SAVE_REQUESTS", "")      # diagnosis: keep each utterance's landmarks + result (landmarks only, no video)
 
 
+_SAVE_POOL = None
+
+
 def _save_request(req: TranslateRequest, out: dict, hand_canonicalization: dict | None, hand_gap_s: float):
-    save_request(SAVE_DIR, req, out, hand_canonicalization, hand_gap_s)
+    """Diagnosis copy of the utterance, written on a background thread (phase 4): the dump + gzip of a ~2 MB request took ~0.1-0.4 s and
+    ran before the answer went back. Same file, same content; the result is final when it is queued (the response only reads it)."""
+    global _SAVE_POOL
+    if not SAVE_DIR:
+        return
+    if _SAVE_POOL is None:
+        from concurrent.futures import ThreadPoolExecutor
+        _SAVE_POOL = ThreadPoolExecutor(1, thread_name_prefix="save")
+    _SAVE_POOL.submit(save_request, SAVE_DIR, req, out, hand_canonicalization, hand_gap_s)
 
 
 _ACTIVE = [0]                       # whole-utterance requests being computed right now: live-stream steps wait for them (same answer, less CPU contention)
@@ -409,13 +569,15 @@ def _frames_job_inner(req: TranslateRequest, progress=None):
     t = time.perf_counter()
     say = progress or (lambda stage, p: None)
     p = pipe(req.vocab, req.llm)
-    raw = p.landmarks_from_browser([f.model_dump() for f in req.frames], (req.height, req.width))
+    raw = p.landmarks_from_browser([f.__dict__ for f in req.frames], (req.height, req.width))     # the validated fields as they are (from_browser only reads them; model_dump copied every list: ~20-90 ms)
+    crops = _crops(req.face_crops)
+    face_job = _start_face_fer(crops)                     # runs next to the sign pipeline (independent inputs)
     ub = [(m.word, v) for m in req.user_bank[:600] if (v := _b64_to_vec(m.z)) is not None]
     r = p.run_landmarks(raw, title="camera", progress=lambda st, f: say(st, STAGE_P.get(st, f)), face_question=req.face_question,
                         face_baseline=req.face_baseline, user_bank=ub, alphabet=req.alphabet if req.alphabet in ("en", "th", "both", "off") else "off",
                         spell_only=req.spell_only)
     out = _public(r)
-    _attach_face_fer(out, _crops(req.face_crops))      # the sign result is final here; the face branch only adds its own key
+    _attach_face_fer(out, crops, face_job)              # the sign result is final here; the face branch only adds its own key
     if req.speak:
         _attach_speech(out, req.speak_min_p, req.voice, say)
     out["timings_ms"]["total_ms"] = round((time.perf_counter() - t) * 1000, 1)
@@ -482,14 +644,34 @@ def _save_upload(file: UploadFile):
         return tmp.name
 
 
+async def _translate_body(request: Request) -> TranslateRequest:
+    """The request body → TranslateRequest with pydantic's JSON parser (one pass in Rust: ~35 ms for a 10 s, 2 MB utterance instead of
+    ~100-150 ms for FastAPI's json.loads + Python-mode validation). Same fields, same validation rules, same float values; errors → 422."""
+    from pydantic import ValidationError
+    body = await request.body()
+    if request.headers.get("content-encoding", "").strip().lower() == "gzip":     # mobile v2: the phone gzips its landmark JSON (lossless)
+        import zlib
+        try:
+            d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+            body = d.decompress(body, 200 << 20)
+            if d.unconsumed_tail:
+                raise HTTPException(413, "body too large")
+        except (zlib.error, OSError, EOFError):
+            raise HTTPException(400, "bad gzip body")
+    try:
+        return TranslateRequest.model_validate_json(body)
+    except ValidationError as e:
+        raise HTTPException(422, e.errors(include_url=False, include_context=False))
+
+
 @app.post("/v1/translate")
-def translate(req: TranslateRequest):
+def translate(req: TranslateRequest = Depends(_translate_body)):
     _check(req)
     return _frames_job(req)
 
 
 @app.post("/v1/translate/stream")
-def translate_stream(req: TranslateRequest):
+def translate_stream(req: TranslateRequest = Depends(_translate_body)):
     _check(req)
     return _stream(lambda progress: _frames_job(req, progress))
 
@@ -554,6 +736,8 @@ async def live(ws: WebSocket):
             if "pause" in msg:                    # phase 3: the client sent the whole utterance early → stop stepping (frames keep buffering)
                 stream.paused = bool(msg["pause"])
                 continue
+            if msg.get("fl"):                     # the live preview reads Holistic's hands only (as before the fill); the whole-utterance request gets the fill
+                msg = {**msg, **{k: [] for k, f in zip(("lh", "rh"), msg["fl"]) if f}}
             raw = from_browser([msg], hw)
             stream.add({k: raw[k][0] for k in KEYS}, float(msg.get("t", 0.0)) / 1000.0)
             ch = changes()

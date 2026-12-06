@@ -1,6 +1,6 @@
 # ThaiSLM — what goes to GitHub and what does not
 #
-#   IN the repo : code (modules/, scripts/, GCP/script/, webapp/), docker-compose.yml, lab.ipynb, reports (result_reporting/*.md|pdf|png),
+#   IN the repo : code (modules/, scripts/, GCP/script/, webapp/), docker-compose.yml, reports (result_reporting/ is generated on demand),
 #                 vocab/, the deployable model (models/: *.pt / *.onnx / *.npz / *.task via Git LFS — see .gitattributes), eval bank in artifacts/,
 #                 small derived files a collaborator needs to continue (calibration/spotting/grammar json, metric reports).
 #   NOT in repo : any data — raw video, poses/landmarks, feature shards, test videos, scraped metadata, secrets.
@@ -154,3 +154,28 @@ artifacts/runs/**/model*.safetensors
 # ---- YOLO hand-detector PoC (lab4-handExtractor.ipynb): not used by the system — weights / dataset / runs stay local; the README (data URL, training recipe) is kept
 PoC/yolo/*
 !PoC/yolo/README.md
+
+# ---- v11/v12 experiment outputs (not shipped; heavy banks / clips / candidate runs stay local)
+artifacts/v11/
+artifacts/v12/
+artifacts/runs/v11-*/
+artifacts/runs/v12-*/
+artifacts/eval/v11/
+artifacts/eval/hardcase_v11/
+models/model-v11/
+
+# ---- ThaiSLM Mobile (flutter/): build outputs and local tool state (also in flutter/.gitignore)
+flutter/build/
+flutter/.dart_tool/
+flutter/.flutter-plugins-dependencies
+flutter/android/.gradle/
+flutter/android/.kotlin/
+flutter/android/local.properties
+flutter/ios/Pods/
+flutter/ios/Flutter/ephemeral/
+*.apk
+*.aab
+*.ipa
+
+# Docker auto-detect (scripts/autodetect.py via ./start.sh / start.cmd): per-machine, regenerated on every start
+docker-compose.override.yml

@@ -5,11 +5,14 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import AvatarStage from "@/components/avatar/AvatarStage";
+import CaptureOverlay from "@/components/sign/CaptureOverlay";
 import SettingsSheet from "@/components/SettingsSheet";
 import VoiceToggle from "@/components/VoiceToggle";
 import { CamToggle, CameraFeed, Dot, statusOf } from "@/components/sign/CameraView";
 import LiveWords from "@/components/sign/LiveWords";
-import Words, { shownText } from "@/components/sign/Words";
+import Words from "@/components/sign/Words";
+import { cardText, SentenceAdjusted } from "@/components/sign/Adjust";
+import { sayable } from "@/lib/shown";
 import { Ic, Logo, ProgressBar, Sentence } from "@/components/ui";
 import { api } from "@/lib/t2s/api";
 import { useAvatar } from "@/lib/t2s/useAvatar";
@@ -22,8 +25,9 @@ export default function LivePage() {
   const settings = useSignSettings();
   const [items, setItems] = useState<Item[]>([]);
   const seq = useRef(0);
+  const pronounRef = useRef(settings.pronoun); pronounRef.current = settings.pronoun;
   const e = useSignEngine(settings, (r) => {
-    const { text } = shownText(r, settings.opts.minP);
+    const { sentence: text } = cardText(r, settings.opts.minP ?? 0.8, pronounRef.current);
     if (text) setItems((x) => [{ id: ++seq.current, kind: "sign" as const, text }, ...x].slice(0, 8));
   });
   const hostRef = useRef<HTMLDivElement>(null);
@@ -34,6 +38,8 @@ export default function LivePage() {
   const [err, setErr] = useState("");
   const [showPip, setShowPip] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
+  const [captureScript, setCaptureScript] = useState("");      // v12: /sign/live?script=<name> = prompted live capture (LIVE-L)
+  useEffect(() => { setCaptureScript(new URLSearchParams(window.location.search).get("script") || ""); }, []);
 
   useEffect(() => { e.startLive(); }, []);  // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -53,7 +59,7 @@ export default function LivePage() {
   const st = statusOf(e);
   const live = e.mode === "live" && e.camOn;
   const latest = e.results[0];
-  const shown = latest ? shownText(latest, e.minP) : null;
+  const shown = latest ? cardText(latest, e.minP, e.pronoun) : null;
   const handsN = (e.seen.left ? 1 : 0) + (e.seen.right ? 1 : 0);
   const units = a.current?.ir.units ?? [];
   const cur = a.unit >= 0 ? units[a.unit] : null;
@@ -93,6 +99,7 @@ export default function LivePage() {
         </AvatarStage>
       </div>
 
+      {captureScript && <CaptureOverlay name={captureScript} e={e} />}
       {e.camOn && e.framing === "close" && <div className="frame-hint glass" role="status">มืออยู่ใกล้กล้องเกินไป — ถอยห่างอีกนิด และทำท่าที่ระดับอก ไม่ยื่นมือเข้าหากล้อง (มือจะถูกจับได้นิ่งและแปลได้แม่นขึ้น)</div>}
       {e.error && <div className="im-err"><p className="err">{e.error}</p></div>}
       {err && <div className="im-err"><p className="err">{err}</p></div>}
@@ -109,16 +116,15 @@ export default function LivePage() {
         <div className="im-progress"><ProgressBar progress={e.progress} /></div>
       ) : shown && (
         <div className="caption glass new" key={latest!.uid} aria-live="polite">
-          <p className={shown.tentative ? "tentative" : ""}>{shown.text ? <Sentence text={shown.text} /> : "ไม่พบท่ามือ"}</p>
-          <Words r={latest!} onTeal hint vocab={e.vocab} minP={e.minP} />
+          <p className={shown.tentative ? "tentative" : ""}>{shown.words ? <Sentence text={shown.words} /> : "ไม่พบท่ามือ"}</p>
+          <Words r={latest!} onTeal hint vocab={e.vocab} minP={e.minP} edit={latest!.edit} />
+          <SentenceAdjusted text={sayable(shown.sentence) ? shown.sentence : ""} onTeal />
         </div>
       )}
       {!shown && !replyOpen && !e.progress && !e.liveWords && live && <div className="caption glass"><span className="hint">ยกมือแล้วทำภาษามือเป็นประโยค · ลดมือเพื่อให้ระบบแปลและอ่านออกเสียง</span></div>}
 
       <div className="im-controls">
-        <label className="side" aria-label="อัปโหลดวิดีโอ" title="อัปโหลดวิดีโอ"><Ic n="upload-mint" s={24} />
-          <input type="file" accept="video/*" onChange={(ev) => { const f = ev.target.files?.[0]; if (f) e.onFile(f); ev.target.value = ""; }} />
-        </label>
+        <Link href="/video" className="side" aria-label="แปลวิดีโอ (อัปโหลด)" title="แปลวิดีโอ (อัปโหลด)"><Ic n="upload-mint" s={24} /></Link>
         {live ? <button className="stop" onClick={() => { e.stopLive(); e.closeCamera(); router.push("/sign"); }} aria-label="หยุดโหมดสด" title="หยุดโหมดสด"><i /></button>
           : <button className="stop start" onClick={() => e.startLive()} aria-label="เริ่มโหมดสด" disabled={e.status === "loading"}><i /></button>}
         <button className="side" onClick={() => setReplyOpen(!replyOpen)} aria-label="ตอบกลับด้วยอวาตาร์" title="ตอบกลับ (อวาตาร์ทำภาษามือ)"><Ic n="chat-mint" s={24} /></button>

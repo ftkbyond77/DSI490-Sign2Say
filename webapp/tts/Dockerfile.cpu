@@ -1,0 +1,38 @@
+# ThaiSLM tts service — CPU / any-architecture image (amd64, arm64: Apple Silicon Macs, ARM Linux, Windows on ARM).
+# Picked automatically by ./start.sh (scripts/autodetect.py) when Docker cannot reach an NVIDIA GPU; the CUDA image
+# (webapp/tts/Dockerfile, pytorch/pytorch …cuda, amd64-only) is used only when it can (docker-compose-override/gpu.yml).
+# Same app code and the same MMS-TTS Thai (VITS) voice as the GPU image's CPU fallback: without a GPU, app.py answers with this
+# voice in both images (SPEECH_DEVICE=auto → no CUDA → MMS), so nothing about the voice changes — the image is just native and lean.
+# WITH_V4=1 adds the F5 / v4 stack for SPEECH_DEVICE=cpu-v4 (the v4 voice on the CPU: slow, for trying it on a laptop).
+FROM python:3.11-slim-bookworm
+ARG WITH_V4=0
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 HF_HOME=/app/hf SPEECH_MODEL=/app/speech-model
+RUN apt-get update && apt-get install -y --no-install-recommends curl libsndfile1 ffmpeg && rm -rf /var/lib/apt/lists/*
+WORKDIR /app
+# the same torch / torchaudio / numpy versions as the GPU image (pytorch/pytorch:2.7.0: torch 2.7.0, numpy 2.2.5), CPU build
+RUN pip install --index-url https://download.pytorch.org/whl/cpu torch==2.7.0 torchaudio==2.7.0 \
+ && pip install numpy==2.2.5 \
+ && pip freeze | grep -E '^(torch|torchaudio|numpy)==' > /tmp/c.txt
+COPY webapp/tts/requirements.txt /app/requirements.txt
+# praat-parselmouth (v4 prosody layer only) has no Linux-ARM wheel: the MMS voice does not need it, so it is installed where a wheel exists
+RUN grep -E '^(transformers|huggingface_hub|tokenizers)==' /app/requirements.txt | tr -d '\r' >> /tmp/c.txt \
+ && grep -v -E '^praat-parselmouth' /app/requirements.txt | tr -d '\r' > /tmp/req.txt \
+ && pip install -c /tmp/c.txt -r /tmp/req.txt \
+ && (pip install --only-binary=:all: -c /tmp/c.txt "$(grep -E '^praat-parselmouth' /app/requirements.txt | tr -d '\r' | cut -d' ' -f1)" \
+     || echo "praat-parselmouth: no wheel for $(uname -m) — v4 prosody layer off (MMS voice unaffected)")
+RUN if [ "$WITH_V4" = "1" ]; then \
+      pip install --no-deps f5-tts==1.1.22 \
+   && pip install -c /tmp/c.txt accelerate click datasets ema_pytorch matplotlib pydub pypinyin rjieba torchdiffeq vocos wandb x_transformers \
+      cached_path unidecode hydra-core tomli safetensors librosa pythainlp \
+   && python -c "from vocos import Vocos; Vocos.from_pretrained('charactr/vocos-mel-24khz')"; fi
+# the CPU voice baked into the image (as in the GPU image)
+RUN python -c "from transformers import AutoTokenizer, VitsModel; AutoTokenizer.from_pretrained('facebook/mms-tts-tha'); VitsModel.from_pretrained('facebook/mms-tts-tha')"
+COPY modules/__init__.py modules/tts.py modules/utils.py modules/model_sync.py /app/modules/
+COPY webapp/tts/app.py webapp/tts/text_emotion.py /app/
+# emotion voice mix files (used only by the v4 voice); the THAI-SER clips (refs_final/) are local-only, so the folder is copied as a
+# whole — a fresh clone without them still builds (app.py then logs "speech mix off")
+COPY TTS-Lab/emo_ref /app/mix
+ENV SPEECH_MIX_DIR=/app/mix SPEECH_COMPILE=0
+EXPOSE 8001
+HEALTHCHECK --interval=20s --timeout=5s --start-period=120s --start-interval=2s CMD curl -fs http://localhost:8001/health/ready || exit 1
+CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8001", "--workers", "1"]

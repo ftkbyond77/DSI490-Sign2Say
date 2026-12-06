@@ -1,25 +1,28 @@
 "use client";
 // The sign → text engine shared by every screen that has a camera (/sign, /sign/live, /chat): webcam + MediaPipe Holistic in the
-// browser, manual recording or live mode (hands up = an utterance starts, hands down = it ends), video upload, the server request
+// browser, manual recording or live mode (hands up = an utterance starts, hands down = it ends) (video files: lib/useVideoEngine.ts), the server request
 // with streamed progress, and speech. The logic is the one of the original SignStudio (components/SignStudio.tsx, kept at /classic);
 // only the UI moved out, so each screen draws it its own way.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { openWidestCamera } from "@/lib/camera";
 import { ExpressionModel, type FaceCrop } from "@/lib/expression";
-import { drawV2 as draw, EmotionMeter, FRAMING_P99, handScale, handsRaised, handsUp, Normalizer, parts, type Delegate, type Emotion, type LmFrame, type Tone } from "@/lib/holistic";
+import { drawV2 as draw, EmotionMeter, FRAMING_P99, handScale, handsRaised, handsUp, handsUpReal, Normalizer, parts, type Delegate, type Emotion, type LmFrame, type Tone } from "@/lib/holistic";
 import { createDetector, getDetector, preloadDetector, replaceDetector, type Detector } from "@/lib/detector";   // MediaPipe in a Web Worker (main-thread fallback inside)
-import { info, openLive, speak, translateFramesStream, translateVideoOnServerStream, vocabList, type LiveSocket, type LiveWords, type Options, type Progress, type TranslateResult } from "@/lib/api";
+import { info, openLive, speak, translateBody, translateFramesStream, warmVoice, vocabList, type LiveSocket, type LiveWords, type Options, type Progress, type TranslateResult } from "@/lib/api";
 import { b64ToBytes, playWav, unlockAudio } from "@/lib/audio";
-import { sayable, shownText } from "@/lib/shown";
+import { sayable } from "@/lib/shown";
+import { DEFAULT_PRONOUN, isPronoun, spokenText, type Pronoun, type WordEdit } from "@/lib/sentence";
 import { signWords } from "@/lib/mysigns";
 import { parseFaceEvery } from "@/lib/faceCadence";
+import { frameTap, resultTap } from "@/lib/capture";        // v12 prompted live capture (no-op unless a capture session is open)
 
 type CapturePerf = { mode: "default" | "nofx"; fps?: number; face_every?: number };
 
 export type Status = "idle" | "loading" | "camera" | "recording" | "recorded" | "processing";
 export type Mode = "manual" | "live";
 export type LiveState = "waiting" | "signing" | "processing";
-export type ModelInfo = { version?: string; conversation_concepts?: number; concepts_full?: number; llm?: boolean };
+export type LiveRules = { preroll_ms?: number; tail_ms?: number; wrist_grace_ms?: number; cap_cut?: boolean };
+export type ModelInfo = { version?: string; conversation_concepts?: number; concepts_full?: number; llm?: boolean; live?: LiveRules };
 
 const LIVE_PREROLL_MS = 500;   // frames kept from before the hands went up
 const LIVE_UP_MS = 250;        // hands up this long → an utterance starts
@@ -33,6 +36,23 @@ const LIVE_MIN_UP_MS = 600;    // … and the hands must have been up (signing h
 // nothing changed (hands still down, same resting-face baseline), else dropped and the request is sent as before. The words, statuses and sentence are exactly
 // what the old flow would show — nothing is displayed or spoken before the sentence is over. ?spec=0 turns it off.
 const SPEC_AFTER_MS = 500;
+// latency opt3: the early request leaves at the START of the first camera frame past lastUp + tail (before that frame goes through MediaPipe — its
+// landmarks are not part of the request: it only proves that every earlier frame is in), one MediaPipe frame time (~70-140 ms) sooner. If that frame
+// turns out to show the hands up, the early request is dropped exactly as before.
+// Start–Stop (manual): the recording is complete when ■ is pressed, so the SAME request the "แปลท่าที่บันทึก" button would send leaves as soon as
+// the camera loop has passed the last recorded frame (+ the face-crop window, 100 ms); the button uses its answer (and the prefetched voice) only when
+// the request it builds now is identical (frames, options, face crops, personal signs; resting-face baseline within the live tolerance) — else it sends
+// its own, as before. ?spec=0 turns both off.
+const MANUAL_CROP_MS = 100;    // lib/expression.ts takeCrops keeps crops up to the last frame + 100 ms
+// v12 live rules (prompt-opt-v12 3E), shipped by the MODEL (config.json "live" via /v1/info), so model-v10 keeps exactly the v10 behaviour:
+//   preroll / tail: frames kept before the hands went up / after the last hands-up (v10 500 / 400; v12 1500 / 800 recovers the whole-clip
+//   WER on web-rate sentences, scripts/v12_live_rules.py) · wrist_grace_ms: the body-pose wrist keeps an utterance open only this long after
+//   the last real 21-point hand (runaway utterances) · cap_cut: at the 20 s cap, cut at the longest hands-down gap of the last 5 s.
+const LIVE = { preroll: LIVE_PREROLL_MS, tail: 400, wristGrace: 0, capCut: false };
+export function applyLiveRules(r?: LiveRules) {
+  LIVE.preroll = r?.preroll_ms ?? LIVE_PREROLL_MS; LIVE.tail = r?.tail_ms ?? 400;
+  LIVE.wristGrace = r?.wrist_grace_ms ?? 0; LIVE.capCut = !!r?.cap_cut;
+}
 const lat = (name: string, t = performance.now()) => { try { console.debug("[lat]", name, Math.round(t)); } catch { /* no console */ } };
 // (measured: a resting-face baseline off by up to ±0.10 per blendshape changed no word, status, probability, sentence or emotion in 24 recorded utterances)
 const sameBaseline = (a: number[] | null, b: number[] | null) => (!a && !b) || (!!a && !!b && a.length === b.length && a.every((x, i) => Math.abs(x - b[i]) <= 0.1));
@@ -55,17 +75,21 @@ export const DEFAULT_OPTS: Options = { vocab: "conversation", llm: true, speak: 
 export function useSignSettings() {
   const [opts, setOpts] = useState<Options>(DEFAULT_OPTS);
   const [endMs, setEndMs] = useState(1500);
-  const [autoLight, setAutoLight] = useState(false);   // pitty: off by default — whole-frame correction washed out skin, hands missed 2.2× more often (pitty/README.md)
+  const [autoLight, setAutoLight] = useState(false);
+  // the user's word for “I” — kept apart from opts: it never goes into the translate request (the request, and its early copy, stay identical)
+  const [pronoun, setPronounState] = useState<Pronoun>(DEFAULT_PRONOUN);
+  const setPronoun = useCallback((p: Pronoun) => { setPronounState(p); save("thaislm.pronoun", p); }, []);   // saved on the user's choice only (a mount never overwrites it)   // pitty: off by default — whole-frame correction washed out skin, hands missed 2.2× more often (pitty/README.md)
   const loaded = useRef(false);
   useEffect(() => {
     setOpts((o) => ({ ...o, ...load<Partial<Options>>("thaislm.opts.v3", {}) }));     // v3: earlier saved settings (full vocabulary …) reset
     setEndMs(load("thaislm.endMs", 1500)); setAutoLight(load("thaislm.autoLight", false));
+    { const p = load<unknown>("thaislm.pronoun", DEFAULT_PRONOUN); setPronounState(isPronoun(p) ? p : DEFAULT_PRONOUN); }
     loaded.current = true;
   }, []);
   useEffect(() => { if (loaded.current) save("thaislm.opts.v3", opts); }, [opts]);
   useEffect(() => { if (loaded.current) save("thaislm.endMs", endMs); }, [endMs]);
   useEffect(() => { if (loaded.current) save("thaislm.autoLight", autoLight); }, [autoLight]);
-  return { opts, setOpts, endMs, setEndMs, autoLight, setAutoLight };
+  return { opts, setOpts, endMs, setEndMs, autoLight, setAutoLight, pronoun, setPronoun };
 }
 export type SignSettings = ReturnType<typeof useSignSettings>;
 
@@ -85,19 +109,18 @@ export function useMySignCount() {
 export const signsChanged = () => window.dispatchEvent(new Event("thaislm:mysigns"));
 
 export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateResult) => void) {
-  const { opts, endMs, autoLight } = settings;
+  const { opts, endMs, autoLight, pronoun } = settings;
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const detRef = useRef<Detector | null>(null);
   const delegateRef = useRef<Delegate>("GPU");
   const genRef = useRef(0);                                       // the camera loop that is current (a loop from before a close / re-open stops itself)
-  const fileDetRef = useRef<{ det: Detector; t: number } | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const rafRef = useRef<number>(0);
   const framesRef = useRef<LmFrame[]>([]);
   const statusRef = useRef<Status>("idle");
   const modeRef = useRef<Mode>("manual");
-  const live = useRef({ state: "waiting" as "waiting" | "signing", pre: [] as LmFrame[], utt: [] as LmFrame[], upSince: 0, lastUp: 0, start: 0 });
+  const live = useRef({ state: "waiting" as "waiting" | "signing", pre: [] as LmFrame[], utt: [] as LmFrame[], upSince: 0, lastUp: 0, lastReal: 0, start: 0 });
   const fpsRef = useRef({ n: 0, t: 0 });
   const errRef = useRef({ n: 0, switching: false });
   const restRef = useRef<number[][]>([]);
@@ -118,6 +141,8 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
   const specOnRef = useRef(true);
   const specRef = useRef<{ lastUp: number; baseline: number[] | null; ctrl: AbortController; p: Promise<TranslateResult>; n: number; tLast: number } | null>(null);
   const prefetchRef = useRef<{ key: string; p: Promise<ArrayBuffer> } | null>(null);
+  const manualPendRef = useRef<{ frames: LmFrame[]; t1: number } | null>(null);          // Start–Stop: stopped, the early request not sent yet
+  const manualSpecRef = useRef<{ frames: LmFrame[]; key: string; baseline: number[] | null; ctrl: AbortController; p: Promise<TranslateResult> } | null>(null);
   const onResultRef = useRef(onResult);
   onResultRef.current = onResult;
 
@@ -150,6 +175,8 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
   const handsLostRef = useRef(false);
   const optsRef = useRef(opts);
   optsRef.current = opts;
+  const pronounRef = useRef(pronoun);
+  pronounRef.current = pronoun;
   const endRef = useRef(endMs);
   endRef.current = endMs;
   const autoLightRef = useRef(autoLight);
@@ -170,7 +197,7 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
     let stop = false, timer = 0, late = 0;
     const probe = (n: number) => info().then((m) => {
       if (stop) return;
-      setModel(m); setApiDown(false);
+      setModel(m); setApiDown(false); applyLiveRules((m as ModelInfo).live);
       vocabList().then((v) => { if (!stop) setVocab(v); }).catch(() => { if (!stop) setVocab([]); });
       late = window.setTimeout(() => ex.load(), 2500);       // the expression model after it (small; not competing with MediaPipe)
     }).catch(() => {
@@ -188,7 +215,7 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
   const say = useCallback(async (r: TranslateResult, force = false) => {
     const o = optsRef.current;
     if (!force && o.speak === "off") return;
-    const text = shownText(r, o.minP ?? DEFAULT_OPTS.minP).text.trim();
+    const text = spokenText(r, o.minP ?? DEFAULT_OPTS.minP, pronounRef.current);      // the joined sentence (Sentence Adjusted), user's pronoun + edit
     if (!sayable(text)) {
       if (force) setError("ไม่มีคำที่ออกเสียงได้ที่ threshold นี้ — ลองเลือก threshold ที่ต่ำลง");
       return;
@@ -219,6 +246,7 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
     setResults((prev) => [r, ...prev].slice(0, 12));
     lat("result");
     onResultRef.current?.(r);
+    resultTap.fn?.("result", r);
     await say(r);
   }, [say, dropLive]);
 
@@ -270,7 +298,7 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
 
   /** The live request, sent early (see SPEC_AFTER_MS): exactly the frames / options the end of the sentence would send. */
   const startSpec = useCallback((utt: LmFrame[], lastUp: number, w: number, h: number) => {
-    const frames = utt.filter((x) => x.t <= lastUp + 400);
+    const frames = utt.filter((x) => x.t <= lastUp + LIVE.tail);
     if (check(frames, "live")) return;
     const rest = restRef.current, baseline = rest.length >= 10 ? median(rest) : null;
     const duration = durMs(frames);
@@ -282,17 +310,41 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
     specRef.current = { lastUp, baseline, ctrl, p, n: frames.length, tLast: frames.length ? frames[frames.length - 1].t : 0 };
     liveWsRef.current?.pause();                 // the live stream would only compete with this request for the CPU (hands are down: it has nothing new to read)
     lat("specStart");
+    prefetchVoice(p, ctrl);
+  }, []);
+
+  /** The voice of an early result, fetched as soon as the result is in (the same audio request say() would send — only earlier). */
+  function prefetchVoice(p: Promise<TranslateResult>, ctrl: AbortController) {
+    if (optsRef.current.speak !== "off") warmVoice();     // the voice is ~0.6 s away: wake the GPU now (timing only, the audio is unchanged)
     p.then((r) => {
       lat("specDone");
       const o = optsRef.current;
       if (ctrl.signal.aborted || o.speak === "off") return;
-      const text = shownText(r, o.minP ?? DEFAULT_OPTS.minP).text.trim();
+      const text = spokenText(r, o.minP ?? DEFAULT_OPTS.minP, pronounRef.current);
       if (!sayable(text)) return;
-      const pp = speak(text, o.voice ?? "male", r.speak_emotion, r.speak_intensity);       // the same audio request say() would send — only earlier
+      const pp = speak(text, o.voice ?? "male", r.speak_emotion, r.speak_intensity);
       pp.catch(() => {});
       prefetchRef.current = { key: JSON.stringify([text, o.voice ?? "male", r.speak_emotion ?? null, r.speak_intensity ?? null]), p: pp };
     }).catch(() => {});
-  }, []);
+  }
+
+  /** Start–Stop: everything of the request except the landmark frames and the resting-face baseline (those are compared on their own). */
+  const manualKey = (w: number, h: number, crops: FaceCrop[]) => JSON.stringify(translateBody([], w, h, optsRef.current, null, undefined, crops));
+
+  const dropManualSpec = useCallback(() => { manualPendRef.current = null; manualSpecRef.current?.ctrl.abort(); manualSpecRef.current = null; }, []);
+
+  /** Start–Stop: the request of a finished recording, sent before the "แปลท่าที่บันทึก" button (exactly what process() would send now). */
+  const startManualSpec = useCallback((frames: LmFrame[], w: number, h: number) => {
+    if (check(frames, "manual")) return;                          // process() shows the reason itself
+    const crops = exprRef.current.takeCrops(frames[0].t, frames[frames.length - 1].t);
+    const rest = restRef.current, baseline = rest.length >= 10 ? median(rest) : null;
+    const ctrl = new AbortController();
+    const p = translateFramesStream(frames, w, h, optsRef.current, () => {}, baseline, ctrl.signal, undefined, crops);
+    p.catch(() => {});
+    manualSpecRef.current = { frames, key: manualKey(w, h, crops), baseline, ctrl, p };
+    lat("specStart");
+    prefetchVoice(p, ctrl);
+  }, []);   // eslint-disable-line react-hooks/exhaustive-deps
 
   const switchToCpu = useCallback(async () => {
     if (errRef.current.switching) return;
@@ -315,6 +367,13 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
       const v = videoRef.current, c = canvasRef.current, det = detRef.current;
       if (!(v && c && det && v.readyState >= 2)) return;
       const t = performance.now();
+      if (specOnRef.current) {                             // latency opt3: early requests leave before this frame's MediaPipe pass (see MANUAL_CROP_MS)
+        const L = live.current;
+        if (modeRef.current === "live" && (statusRef.current === "camera" || statusRef.current === "processing") && L.state === "signing" && !specRef.current
+          && t - L.lastUp > Math.max(SPEC_AFTER_MS, LIVE.tail) && t - L.start < LIVE_MAX_MS) startSpec(L.utt, L.lastUp, v.videoWidth, v.videoHeight);
+        const mp = manualPendRef.current;
+        if (mp && statusRef.current === "recorded" && t > mp.t1 + MANUAL_CROP_MS) { manualPendRef.current = null; startManualSpec(mp.frames, v.videoWidth, v.videoHeight); }
+      }
       let f: LmFrame | null = null;
       if (!normRef.current) { normRef.current = new Normalizer(); normRef.current.enabled = autoLightRef.current; }
       const N = normRef.current;
@@ -349,6 +408,7 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
         setTone(N.enabled ? N.tone : { brightness: 1, contrast: 1 });
       }
       if (!f) return;
+      frameTap.fn?.(f, live.current.state);
       const fr = fpsRef.current; fr.n++;
       if (t - fr.t > 1000) { setFps(Math.round((fr.n * 1000) / (t - fr.t))); fr.n = 0; fr.t = t; }
       {
@@ -369,10 +429,10 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
       if (modeRef.current === "live" && (statusRef.current === "camera" || statusRef.current === "processing")) {
         const L = live.current;
         if (L.state === "waiting") {
-          L.pre.push(f); while (L.pre.length && t - L.pre[0].t > LIVE_PREROLL_MS) L.pre.shift();
+          L.pre.push(f); while (L.pre.length && t - L.pre[0].t > LIVE.preroll) L.pre.shift();
           if (handsRaised(f)) { if (!L.upSince) L.upSince = t; } else L.upSince = 0;      // starts only on a real, raised hand (not the body's wrist guess)
           if (L.upSince && t - L.upSince >= LIVE_UP_MS) {
-            L.state = "signing"; L.utt = [...L.pre]; L.start = t; L.lastUp = t; setLiveState("signing"); setLiveNote("");
+            L.state = "signing"; L.utt = [...L.pre]; L.start = t; L.lastUp = t; L.lastReal = t; setLiveState("signing"); setLiveNote("");
             if (streamOnRef.current) {
               liveWsRef.current?.close();
               const ws: LiveSocket = openLive(v.videoWidth, v.videoHeight, optsRef.current, (w) => { if (liveWsRef.current === ws) setLiveWords(w); });
@@ -385,10 +445,18 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
           liveWsRef.current?.add(f);
           { const h = handHistRef.current; h.push(f.lh.length === 21 || f.rh.length === 21); if (h.length > 12) h.shift();       // ≈ 1 s
             const lost = h.length >= 8 && h.filter(Boolean).length < 2; if (lost !== handsLostRef.current) { handsLostRef.current = lost; setHandsLost(lost); } }
-          if (up) { L.lastUp = t; if (specRef.current) dropSpec(); }                 // the hands came back: the early request is for a sentence that is not over
-          else if (specOnRef.current && !specRef.current && t - L.lastUp >= SPEC_AFTER_MS && t - L.start < LIVE_MAX_MS) startSpec(L.utt, L.lastUp, v.videoWidth, v.videoHeight);
+          const real = handsUpReal(f);
+          if (real) L.lastReal = t;
+          const upEff = LIVE.wristGrace ? (real || (up && t - L.lastReal <= LIVE.wristGrace)) : up;
+          if (upEff) { L.lastUp = t; if (specRef.current) dropSpec(); }                 // the hands came back: the early request is for a sentence that is not over
+          else if (specOnRef.current && !specRef.current && t - L.lastUp >= Math.max(SPEC_AFTER_MS, LIVE.tail) && t - L.start < LIVE_MAX_MS) startSpec(L.utt, L.lastUp, v.videoWidth, v.videoHeight);
           if (t - L.lastUp >= endRef.current || t - L.start >= LIVE_MAX_MS) {
-            const frames = L.utt.filter((x) => x.t <= L.lastUp + 400);
+            let frames = L.utt.filter((x) => x.t <= L.lastUp + LIVE.tail);
+            if (LIVE.capCut && t - L.start >= LIVE_MAX_MS && t - L.lastUp < endRef.current) {    // cap: cut at the longest hands-down gap of the last 5 s
+              let best = 0, cur = 0, cutT = -1;
+              for (const x of L.utt) { if (x.t < t - 5000) continue; cur = handsUp(x) ? 0 : cur + 1; if (cur > best) { best = cur; cutT = x.t; } }
+              if (cutT > 0) frames = L.utt.filter((x) => x.t <= cutT);
+            }
             const spec = specRef.current; specRef.current = null;
             const restNow = restRef.current, baseNow = restNow.length >= 10 ? median(restNow) : null;
             const early0 = spec && spec.lastUp === L.lastUp && !spec.ctrl.signal.aborted && sameBaseline(spec.baseline, baseNow) && spec.n === frames.length ? spec.p : undefined;
@@ -409,7 +477,7 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
     } finally {
       if (gen === genRef.current && streamRef.current) rafRef.current = requestAnimationFrame(loop);
     }
-  }, [send, switchToCpu, dropSpec, startSpec]);
+  }, [send, switchToCpu, dropSpec, startSpec, startManualSpec]);
 
   const opening = useRef<Promise<boolean> | null>(null);
   const openCamera = useCallback(async () => {
@@ -442,12 +510,12 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
   }, [loop]);
 
   const closeCamera = useCallback(() => {
-    dropSpec(); cancelAnimationFrame(rafRef.current); genRef.current++;
+    dropSpec(); dropManualSpec(); cancelAnimationFrame(rafRef.current); genRef.current++;
     streamRef.current?.getTracks().forEach((t) => t.stop()); streamRef.current = null;
     const L = live.current; L.state = "waiting"; L.pre = []; L.utt = []; L.upSince = 0;
     dropLive();
     setLiveState("waiting"); setSeen(parts(null)); set("idle");
-  }, [dropLive, dropSpec]);
+  }, [dropLive, dropSpec, dropManualSpec]);
   useEffect(() => () => closeCamera(), [closeCamera]);
 
   const setMode = useCallback((m: Mode) => {
@@ -461,54 +529,44 @@ export function useSignEngine(settings: SignSettings, onResult?: (r: TranslateRe
   const startLive = useCallback(async () => { setMode("live"); return openCamera(); }, [openCamera, setMode]);
   const stopLive = useCallback(() => setMode("manual"), [setMode]);
 
-  const startRec = () => { unlockAudio(); framesRef.current = []; setNFrames(0); setError(""); set("recording"); };
-  const stopRec = () => { setNFrames(framesRef.current.length); set("recorded"); };
+  const startRec = () => { unlockAudio(); dropManualSpec(); framesRef.current = []; setNFrames(0); setError(""); set("recording"); };
+  const stopRec = () => {
+    const fr = framesRef.current;
+    setNFrames(fr.length); set("recorded");
+    dropManualSpec();
+    if (specOnRef.current && fr.length) manualPendRef.current = { frames: fr, t1: fr[fr.length - 1].t };     // sent by the camera loop (startManualSpec)
+  };
   const process = async () => {
     unlockAudio();
     const v = videoRef.current!;
+    const frames = framesRef.current;
     set("processing");
-    await send(framesRef.current, v.videoWidth, v.videoHeight, "manual");
+    manualPendRef.current = null;
+    const ms = manualSpecRef.current; manualSpecRef.current = null;
+    let early: Promise<TranslateResult> | undefined;
+    if (ms && !ms.ctrl.signal.aborted && ms.frames === frames && frames.length) {      // the early request must be exactly the one sent now
+      const rest = restRef.current, baseNow = rest.length >= 10 ? median(rest) : null;
+      const same = sameBaseline(ms.baseline, baseNow) && ms.key === manualKey(v.videoWidth, v.videoHeight, exprRef.current.takeCrops(frames[0].t, frames[frames.length - 1].t));
+      lat(same ? "endUsesEarly" : "earlyFramesDiffer");
+      if (same) early = ms.p;
+    }
+    if (ms && !early) ms.ctrl.abort();
+    lat("end");
+    await send(frames, v.videoWidth, v.videoHeight, "manual", early);
     set(streamRef.current ? "camera" : "idle");
   };
 
-  const onFile = async (file: File, onServer = false) => {
-    unlockAudio();
-    setError(""); const prev = statusRef.current; set("processing");
-    try {
-      if (onServer) {
-        const r = await translateVideoOnServerStream(file, optsRef.current, setProgress);
-        setProgress({ stage: "done", p: 1 }); await handle({ ...r, title: file.name }); return;
-      }
-      if (!fileDetRef.current) fileDetRef.current = { det: await createDetector("CPU"), t: 1000 };
-      const F = fileDetRef.current;
-      const FN = new Normalizer(); FN.enabled = autoLightRef.current;
-      const v = document.createElement("video");
-      v.muted = true; v.playsInline = true; v.src = URL.createObjectURL(file);
-      await new Promise((ok, bad) => { v.onloadeddata = ok; v.onerror = () => bad(new Error("เบราว์เซอร์เปิดไฟล์วิดีโอนี้ไม่ได้ (codec ไม่รองรับ) — ลอง “ให้เซิร์ฟเวอร์แยกจุด” ในการตั้งค่า")); });
-      const frames: LmFrame[] = [];
-      const base = F.t;                                    // VIDEO-mode timestamps must keep increasing across files
-      for (let t = 0; t < v.duration; t += 1 / 25) {
-        v.currentTime = t;
-        await new Promise((ok) => { v.onseeked = ok; });
-        const f = await F.det.detect(FN.frame(v, t * 1000), base + t * 1000, false);
-        if (f) frames.push({ ...f, t: t * 1000 });
-        if (frames.length % 5 === 0) setProgress({ stage: "browser", p: 0.6 * (t / v.duration) });
-      }
-      F.t = base + v.duration * 1000 + 1000;
-      const r = await request(frames, v.videoWidth, v.videoHeight, (x) => setProgress({ stage: x.stage, p: 0.6 + 0.4 * x.p }));
-      setProgress({ stage: "done", p: 1 });
-      await handle({ ...r, title: file.name });
-      URL.revokeObjectURL(v.src);
-    } catch (e) { setError(`ประมวลผลวิดีโอไม่สำเร็จ: ${(e as Error).message}`); }
-    finally { setTimeout(() => setProgress(null), 600); set(prev === "processing" ? "idle" : prev === "recording" ? "camera" : prev); }
-  };
+  /** The user's word edit of one result card (“ปรับ”): stored on the result, so its sentence and its voice follow it (null = back to the system's). */
+  const adjust = useCallback((uid: number | undefined, edit: WordEdit | null) => {
+    setResults((prev) => prev.map((x) => (x.uid === uid ? { ...x, edit: edit ?? undefined } : x)));
+  }, []);
 
   const camOn = status === "camera" || status === "recording" || status === "recorded" || (status === "processing" && !!streamRef.current);
 
   return {
     videoRef, canvasRef, status, mode, setMode, liveState, liveNote, liveWords, handsLost, framing, nFrames, fps, delegate, seen, exposure, tone, camSize,
     speaking, vocab, results, error, setError, progress, model, apiDown, camOn, autoLight, minP: opts.minP ?? DEFAULT_OPTS.minP,
-    openCamera, closeCamera, startLive, stopLive, startRec, stopRec, process, onFile, say,
+    openCamera, closeCamera, startLive, stopLive, startRec, stopRec, process, say, adjust, pronoun,
   };
 }
 export type SignEngine = ReturnType<typeof useSignEngine>;

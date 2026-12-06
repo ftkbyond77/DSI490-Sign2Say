@@ -1,5 +1,5 @@
 """Face branch (modules/face_fer.py): unit tests + the non-interference guarantees that need no sign model.
-Run: python tests/test_face_branch.py -v   (the sign-pipeline checks are in Face-Lab/non_interference.py)."""
+Run: python tests/test_face_branch.py -v   (the Face-Lab training lab was removed)."""
 import sys
 import unittest
 from pathlib import Path

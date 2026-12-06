@@ -1,0 +1,11 @@
+# Opt-in: HTTPS on the local network so phones (iPhone Safari, Android Chrome) can use the camera on https://<LAN IP>:8443.
+#   python scripts/lan_https.py                                                    # certificates → cache/lan-https/ (once; again when the IP changes)
+#   docker compose -f docker-compose.yml -f docker-compose-override/lan-https.yml up -d gateway
+# Without this file the stack is exactly as before (http://localhost:8080 only).
+services:
+  gateway:
+    ports:
+      - "8443:443"
+    volumes:
+      - ./webapp/gateway/lan-https.conf:/etc/nginx/extra/lan-https.conf:ro
+      - ./cache/lan-https:/etc/nginx/certs:ro

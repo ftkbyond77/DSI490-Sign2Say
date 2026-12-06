@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import HelpButton from "../HelpButton";
-import { Ic } from "../ui";
 
 export default function Nav() {
   const [solid, setSolid] = useState(false);
@@ -16,7 +15,7 @@ export default function Nav() {
   return (
     <header className={`lp-nav ${solid ? "solid" : ""}`}>
       <nav aria-label="เมนูหลัก">
-        <Link href="/" className="brand" aria-label="Sign2Say — หน้าแรก"><span className="mk"><Ic n="hand-white-22" s={20} /></span>Sign2Say</Link>
+        <Link href="/" className="brand" aria-label="Sign2Say — หน้าแรก"><span className="mk"><img src="/brand/logo-128.png" width={26} height={26} alt="" aria-hidden draggable={false} /></span>Sign2Say</Link>
         <div className="links">
           <a href="#demo">วิธีทำงาน</a>
           <a href="#services">บริการ</a>

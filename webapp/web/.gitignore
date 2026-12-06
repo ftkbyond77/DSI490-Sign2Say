@@ -5,3 +5,6 @@ public/mediapipe/
 public/models/
 next-env.d.ts
 *.tsbuildinfo
+# files `next dev` writes for coding agents (not part of the app)
+AGENTS.md
+CLAUDE.md

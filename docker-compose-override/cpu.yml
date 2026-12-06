@@ -1,0 +1,9 @@
+# Force the CPU voice everywhere, even where an NVIDIA GPU exists (THAISLM_GPU=0 ./start.sh does the same through the auto-detect):
+#   docker compose -f docker-compose.yml -f docker-compose-override/cpu.yml up --build   (tts = MMS-TTS Thai on the CPU, native image on any OS / CPU)
+services:
+  tts:
+    build:
+      dockerfile: webapp/tts/Dockerfile.cpu
+    deploy: !reset {}
+    environment:
+      - SPEECH_DEVICE=cpu

@@ -8,6 +8,7 @@ import { useMySignCount } from "@/lib/useSignEngine";
 
 const NAV = [
   { href: "/sign", label: "แปลภาษามือ", icon: "hand-white-22", on: "nav-hand-on" },
+  { href: "/video", label: "แปลวิดีโอ", icon: "nav-video" },
   { href: "/text", label: "แปลข้อความเป็นท่า", icon: "nav-text" },
   { href: "/chat", label: "บทสนทนา", icon: "nav-chat" },
   { href: "/my-signs", label: "ท่าของฉัน", icon: "nav-star", badge: true },
@@ -37,6 +38,7 @@ const TIPS: Record<string, string> = {
   "/text": "พิมพ์ทีละประโยคสั้น ๆ แตะคำในลำดับภาษามือเพื่อดูท่านั้นซ้ำ และลดความเร็วได้ถ้าดูไม่ทัน",
   "/chat": "ผลัดกันพูดทีละคน ผู้ใช้ภาษามือลดมือเมื่อจบประโยค อีกคนรอให้อวาตาร์ทำท่าจบก่อนตอบ",
   "/my-signs": "สอนคำละ 2–3 ครั้ง ระบบจะจำท่าของคุณได้แม่นขึ้น",
+  "/video": "คลิปที่ดีที่สุด: หนึ่งประโยคต่อคลิป เห็นตัวถึงเอว มือทั้งสองข้างอยู่ในกรอบ แสงพอ",
 };
 function Tip() {
   const path = usePathname();

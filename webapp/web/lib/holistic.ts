@@ -1,6 +1,7 @@
 // MediaPipe Holistic in the browser — the same model (holistic_landmarker.task, tasks-vision 1.0.1) the server and the training
 // data use, so a webcam frame becomes exactly the kind of landmarks the sign model was trained on.
 import { FilesetResolver, HolisticLandmarker, type HolisticLandmarkerResult } from "@mediapipe/tasks-vision";
+import { rememberedSetup, rememberSetup } from "./mpProfile";
 
 // 478-point face mesh → 68 iBUG points (must match modules/mediapipe_pose.py MESH68)
 export const MESH68 = [127, 234, 93, 132, 58, 172, 136, 150, 152, 379, 365, 397, 288, 361, 323, 454, 356,
@@ -10,7 +11,7 @@ export const MESH68 = [127, 234, 93, 132, 58, 172, 136, 150, 152, 379, 365, 397,
   61, 39, 37, 0, 267, 269, 291, 405, 314, 17, 84, 181,
   78, 82, 13, 312, 308, 317, 14, 87];
 
-export type LmFrame = { t: number; pose: number[][]; lh: number[][]; rh: number[][]; face: number[][]; bs: number[] };
+export type LmFrame = { t: number; pose: number[][]; lh: number[][]; rh: number[][]; face: number[][]; bs: number[]; fl?: number[] };   // fl: [left, right] = 1 when that hand came from the worker's full-frame fill (phase 4)
 
 const r4 = (v: number) => Math.round(v * 1e4) / 1e4;
 
@@ -26,17 +27,9 @@ export type Landmarkers = { lm: HolisticLandmarker; delegate: Delegate; face?: H
 // fetched the model again). The set-up that worked is remembered, so the next visit skips the attempts that fail on this machine.
 let filesetP: ReturnType<typeof FilesetResolver.forVisionTasks> | null = null;
 let modelP: Promise<Uint8Array> | null = null;
-const SETUP_KEY = "thaislm.mp.setup";
-// a failed GPU set-up is remembered for 30 minutes only (same rule as lib/detector.ts): a transient failure must not pin the page to the CPU for ever
-const SETUP_AT_KEY = "thaislm.mp.setup.at";
-const remembered = (): Delegate | null => {
-  try {
-    const v = localStorage.getItem(SETUP_KEY), at = Number(localStorage.getItem(SETUP_AT_KEY) || 0);
-    if (v && (!at || Date.now() - at > 30 * 60 * 1000)) { localStorage.removeItem(SETUP_KEY); localStorage.removeItem(SETUP_AT_KEY); return null; }
-    return v as Delegate | null;
-  } catch { return null; }
-};
-const remember = (d: Delegate) => { try { localStorage.setItem(SETUP_KEY, d); localStorage.setItem(SETUP_AT_KEY, String(Date.now())); } catch { /* storage blocked */ } };
+// the remembered set-up = lib/mpProfile.ts (same rule as lib/detector.ts): a working GPU set-up for good per browser + GPU, CPU-only 30 minutes
+const remembered = (): Delegate | null => rememberedSetup() as Delegate | null;
+const remember = (d: Delegate) => rememberSetup(d);
 
 export async function createHolistic(prefer: "GPU" | "CPU" = "GPU"): Promise<Landmarkers> {
   filesetP ??= FilesetResolver.forVisionTasks("/mediapipe/wasm");
@@ -68,8 +61,7 @@ export async function createHolistic(prefer: "GPU" | "CPU" = "GPU"): Promise<Lan
         lm.close();
       } catch { /* next option */ }
     }
-    if (last) { try { localStorage.removeItem(SETUP_KEY); } catch { /* storage blocked */ } }   // the remembered set-up failed too: retry all next time
-    remember("CPU");
+    remember("CPU");                                   // (CPU-only expires after 30 minutes → the GPU set-ups are tried again)
   }
   return { lm: await make("CPU"), delegate: "CPU" };
 }
@@ -124,6 +116,16 @@ export function handsUp(f: LmFrame): boolean {
   // the body's wrist points are tracked even when a hand's 21 points drop out (fast motion, 12 fps): either counts as "up"
   const wrist = (i: number) => f.pose[i] && f.pose[i][3] > 0.5 && f.pose[i][1] < midY + 1.3 * sw;
   return up(f.lh) || up(f.rh) || wrist(15) || wrist(16);
+}
+
+/** v12 (LM1): handsUp without the body-pose wrist guess — a real 21-point hand at signing height (1.5 shoulder widths). */
+export function handsUpReal(f: LmFrame): boolean {
+  if (f.pose.length < 17) return false;
+  const ls = f.pose[11], rs = f.pose[12];
+  const sw = Math.hypot(ls[0] - rs[0], ls[1] - rs[1]) || 0.2;
+  const midY = (ls[1] + rs[1]) / 2;
+  const up = (hand: number[][]) => hand.length === 21 && hand.reduce((s, p) => s + p[1], 0) / 21 < midY + 1.5 * sw;
+  return up(f.lh) || up(f.rh);
 }
 
 /** Stricter than handsUp, used only to START a live utterance: a REAL hand (all 21 points detected — never just the body's wrist guess, which a
@@ -273,6 +275,8 @@ export const EMO_ICON: Record<string, string> = { neutral: "😐", happy: "😊"
 export const EMO_FACE: Record<string, [string, string]> = { neutral: ["หน้าปกติ", "เป็นกลาง"], happy: ["ยิ้ม", "มีความสุข"], sad: ["มุมปากตก", "เศร้า"],
   angry: ["ขมวดคิ้ว", "ไม่พอใจ / หรือกำลังถาม"], surprise: ["ตาโต ปากอ้า", "ประหลาดใจ"], fear: ["ตาเบิก", "กลัว / กังวล"], disgust: ["ย่นจมูก", "รังเกียจ"],
   unknown: ["ยังอ่านสีหน้าไม่ชัด", "ไม่แน่ใจ"] };
+/** The face model's class names (models/face-model-*: the 7 FER classes + "unknown"), shown next to what the face looks like. */
+export const EMO_CLASS: Record<string, string> = { neutral: "Neutral", happy: "Happy", sad: "Sad", angry: "Angry", surprise: "Surprise", fear: "Fear", disgust: "Disgust", unknown: "Unknown" };
 export type Emotion = { emotion: string; level: number };
 
 export class EmotionMeter {
@@ -360,35 +364,74 @@ let v2Font = "";
 function rounded(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
   ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath();
 }
-function pill(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, bg: string, fg: string, px: number) {
+function pill(ctx: CanvasRenderingContext2D, text: string, x: number, y: number, bg: string, fg: string, px: number, mirrored = true) {
   ctx.save();
   if (!v2Font) v2Font = getComputedStyle(document.body).fontFamily || "sans-serif";
   ctx.font = `600 ${px}px ${v2Font}`;
   const tw = ctx.measureText(text).width, ph = px + 12, pw = tw + 22;
-  ctx.translate(x, Math.max(y, ph + 4)); ctx.scale(-1, 1);       // undo the CSS mirror for the text only
+  if (mirrored) { ctx.translate(x, Math.max(y, ph + 4)); ctx.scale(-1, 1); }      // undo the CSS mirror for the text only
+  else ctx.translate(Math.max(0, x - pw), Math.max(y, ph + 4));                    // a picture shown as it is (video files): right end at x
   rounded(ctx, 0, -ph - 4, pw, ph, ph / 2); ctx.fillStyle = bg; ctx.fill();
   ctx.fillStyle = fg; ctx.textBaseline = "middle"; ctx.fillText(text, 11, -4 - ph / 2 + 1);
   ctx.restore();
 }
-export function drawV2(ctx: CanvasRenderingContext2D, f: LmFrame | null, w: number, h: number, active: boolean, emo?: Emotion) {
+// Display only (nothing here reaches the recogniser): a fast-moving hand is often a motion-blurred smear for a few frames that no detector
+// finds (user's webcam clip: right hand missing in 59 % of frames, almost all of them blurred). So the lines do not blink, the last hand stays
+// on screen up to HOLD_MS while its arm is still seen, moved with the pose wrist and fading out. The request keeps the real (missing) hand.
+const HOLD_MS = 400;
+const POSE_WRIST = { lh: 15, rh: 16 } as const;
+type Held = { pts: number[][]; t: number; wr: number[] | null };
+const holds = new WeakMap<CanvasRenderingContext2D, { lh: Held | null; rh: Held | null; t: number }>();
+function shownHand(ctx: CanvasRenderingContext2D, f: LmFrame, k: "lh" | "rh"): { pts: number[][]; alpha: number } | null {
+  let st = holds.get(ctx);
+  if (!st || f.t < st.t) { st = { lh: null, rh: null, t: f.t }; holds.set(ctx, st); }    // a new stream / video restarted
+  st.t = f.t;
+  const wr = f.pose.length === 33 && f.pose[POSE_WRIST[k]][3] > 0.5 ? f.pose[POSE_WRIST[k]] : null;
+  if (f[k].length === 21) { st[k] = { pts: f[k], t: f.t, wr }; return { pts: f[k], alpha: 1 }; }
+  const hd = st[k], age = hd ? f.t - hd.t : Infinity;
+  if (!hd || age > HOLD_MS || !wr || !hd.wr || wr[1] > 1) { if (age > HOLD_MS) st[k] = null; return null; }
+  const dx = wr[0] - hd.wr[0], dy = wr[1] - hd.wr[1];                      // follow the arm
+  return { pts: hd.pts.map((p) => [p[0] + dx, p[1] + dy]), alpha: 0.85 * (1 - age / HOLD_MS) + 0.1 };
+}
+
+/** mirrored: the canvas is shown mirrored by CSS (the camera, default); false for a video file shown as it is. */
+export function drawV2(ctx: CanvasRenderingContext2D, f: LmFrame | null, w: number, h: number, active: boolean, emo?: Emotion, mirrored = true) {
   ctx.clearRect(0, 0, w, h);
   if (!f) return;
   const s = Math.max(1, h / 480);                                   // line widths follow the video size
-  const line = (a: number[], b: number[]) => { ctx.beginPath(); ctx.moveTo(a[0] * w, a[1] * h); ctx.lineTo(b[0] * w, b[1] * h); ctx.stroke(); };
+  const X = (p: number[]) => p[0] * w, Y = (p: number[]) => p[1] * h;
+  // Chrome rasterises a single straight segment on a fast path: one stroke per bone is cheaper on the GPU (which MediaPipe shares) than
+  // one batched path (measured in Chrome, 1280×720: batched + outline + erase-under-hands 1.6 ms/frame, this 0.69 ms, before 0.60 ms)
+  const line = (a: number[], b: number[]) => { ctx.beginPath(); ctx.moveTo(X(a), Y(a)); ctx.lineTo(X(b), Y(b)); ctx.stroke(); };
   ctx.lineCap = "round"; ctx.lineJoin = "round";
-  ctx.lineWidth = 2.5 * s; ctx.strokeStyle = V2.body;
-  if (f.pose.length === 33) for (const [a, b] of POSE_EDGES) if (f.pose[a][3] > 0.5 && f.pose[b][3] > 0.5) line(f.pose[a], f.pose[b]);
-  for (const [hand, col] of [[f.lh, V2.left], [f.rh, V2.right]] as const) {
-    if (hand.length !== 21) continue;
-    ctx.strokeStyle = col; ctx.lineWidth = 3 * s; ctx.globalAlpha = 0.9;
-    for (const [a, b] of HAND_EDGES) line(hand[a], hand[b]);
-    ctx.globalAlpha = 1;
-    for (const [k, p] of hand.entries()) {
+  const hands = [[shownHand(ctx, f, "lh"), V2.left, 13, 15], [shownHand(ctx, f, "rh"), V2.right, 14, 16]] as const;
+  // body: shoulders + arms only (the shoulder→hip lines crossed the hands signing in front of the chest), and a forearm ends at its hand's
+  // own wrist when that hand is on its arm (the pose wrist is often off the hand: the line ran across the palm)
+  if (f.pose.length === 33) {
+    const P = f.pose, ok = (i: number) => P[i][3] > 0.5;
+    ctx.lineWidth = 2.5 * s; ctx.strokeStyle = V2.body;
+    if (ok(11) && ok(12)) line(P[11], P[12]);
+    for (const [hd, , el, wi] of hands) {
+      const sh = el - 2;
+      if (ok(sh) && ok(el)) line(P[sh], P[el]);
+      if (!ok(el)) continue;
+      const fore = Math.hypot(X(P[wi]) - X(P[el]), Y(P[wi]) - Y(P[el]));
+      const end = hd && Math.hypot(X(hd.pts[0]) - X(P[wi]), Y(hd.pts[0]) - Y(P[wi])) < 0.6 * Math.max(fore, 40 * s) ? hd.pts[0] : ok(wi) ? P[wi] : null;
+      if (end) line(P[el], end);
+    }
+  }
+  for (const [hd, col] of hands) {
+    if (!hd) continue;
+    ctx.globalAlpha = hd.alpha;
+    ctx.strokeStyle = col; ctx.lineWidth = 3 * s;
+    for (const [a, b] of HAND_EDGES) line(hd.pts[a], hd.pts[b]);
+    for (const [k, p] of hd.pts.entries()) {
       const r = ([4, 8, 12, 16, 20].includes(k) ? 4.2 : 2.8) * s;
-      ctx.beginPath(); ctx.arc(p[0] * w, p[1] * h, r, 0, 2 * Math.PI);
+      ctx.beginPath(); ctx.arc(X(p), Y(p), r, 0, 2 * Math.PI);
       ctx.fillStyle = "#fff"; ctx.fill(); ctx.lineWidth = 1.6 * s; ctx.strokeStyle = col; ctx.stroke();
     }
   }
+  ctx.globalAlpha = 1;
   if (f.face.length === 68) {
     const b = box(f.face, w, h, 0.15);
     b.y -= b.h * 0.12; b.h *= 1.12;
@@ -398,8 +441,9 @@ export function drawV2(ctx: CanvasRenderingContext2D, f: LmFrame | null, w: numb
       ctx.beginPath(); ctx.moveTo(x, y + dy * c); ctx.lineTo(x, y); ctx.lineTo(x + dx * c, y); ctx.stroke();     // corner marks only
     }
     if (emo) {
-      const [look] = EMO_FACE[emo.emotion] ?? [EMO_TH[emo.emotion]];
-      pill(ctx, `สีหน้า · ${look}${emo.level > 0.15 ? ` ${Math.round(emo.level * 100)}%` : ""}`, b.x + b.w, b.y - 6 * s, active ? V2.faceOn : "rgba(13, 148, 136, .92)", "#fff", Math.round(13 * s));
+      const [look] = EMO_FACE[emo.emotion] ?? [EMO_TH[emo.emotion] ?? emo.emotion];
+      const cls = EMO_CLASS[emo.emotion] ?? emo.emotion;                 // the class itself, not only the look ("ยิ้ม · Happy")
+      pill(ctx, `สีหน้า · ${look} · ${cls}${emo.level > 0.15 ? ` ${Math.round(emo.level * 100)}%` : ""}`, b.x + b.w, b.y - 6 * s, active ? V2.faceOn : "rgba(13, 148, 136, .92)", "#fff", Math.round(13 * s), mirrored);
     }
   }
 }

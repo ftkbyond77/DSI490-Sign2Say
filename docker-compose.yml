@@ -1,5 +1,6 @@
 # ThaiSLM web demo — `docker compose up --build`, then open http://localhost:8080 (ONE site for both directions)
-#   gateway  nginx, the only published port (8080) — / → web, /api → sign-api, /tts → tts, /t2s → reverse-api, /avatars → character files
+#   gateway  nginx, the only published port (8080) — / → web, /api → sign-api, /tts → tts, /t2s → reverse-api, /avatars → character files,
+#            /m/ → ThaiSLM Mobile's web build (flutter/: cloud-based phone app; Android / iOS builds call this same gateway)
 #            (starts with `web`; the back ends may still be loading — see the note at the gateway service)
 #   web      Next.js front end, both directions: camera + MediaPipe Holistic in the browser (sign → text / speech) and the
 #            three-vrm signing avatar (text / speech → sign); screens /, /sign, /sign/live, /text, /chat (Figma “ThaiSLM v2”)
@@ -7,9 +8,12 @@
 #   (+ the reverse part's back end: reverse-api / reverse-speech — see the block at the end)
 #   tts      FastAPI speech v4 (models/Speech-model-v4-TTS, GPU; SPEECH_MODEL_DIR=./models/Speech-model-v3-TTS rolls back): the sentence the screen shows (words above the chosen threshold; an unread
 #            sign = a natural pause / soft hum "…", never a guessed word) in a male or female voice; MMS-TTS Thai (CPU) is the fallback
-#            voice. No NVIDIA GPU: docker compose -f docker-compose.yml -f docker-compose.cpu.yml up --build
-# The forward model is read from ./models/model-v10 (mounted read-only; rollback to v9 with ONE variable:
-# THAISLM_MODELS_DIR=./models/model-v9 docker compose up), the face emotion model from ./models/face-model;
+#            voice. GPU or not is detected per machine: ./start.sh (any system; Windows: Git Bash / WSL) probes Docker's NVIDIA GPU, CPUs,
+#            memory and architecture and writes docker-compose.override.yml (merged by `docker compose` by itself, so plain
+#            `docker compose up --build` then keeps that machine's setup). Without that file this stack is portable: it runs on any
+#            OS / CPU (tts = the CPU voice image); docker-compose-override/gpu.yml is the NVIDIA part (scripts/autodetect.py).
+# The forward model is read from ./models/model-v12 (v12: v10 networks + span jitter + live-mode rules; mounted read-only; rollback to v10 with ONE variable:
+# THAISLM_MODELS_DIR=./models/model-v10 docker compose up), the face emotion model from ./models/face-model;
 # OPENAI_API_KEY in .env enables the LLM sentence layer (rules otherwise).
 name: thaislm
 services:
@@ -20,6 +24,7 @@ services:
       - ./reverse_text2sign/models/avatar.vrm:/srv/avatar.vrm:ro   # the library avatar (fallback when the API lists no characters)
       - ./reverse_text2sign/vrm:/srv/vrm:ro                       # character picker: original files (until optimised)
       - reverse-avatars:/srv/avatars:ro                           # optimised copies + thumbnails written by reverse-api
+      - ${MOBILE_WEB_DIR:-./flutter/build/web}:/srv/mobile:ro      # ThaiSLM Mobile web build at /m/ (cd flutter && flutter build web --base-href /m/)
     ports:
       - "8080:80"
     # The site opens as soon as the web front end runs (seconds). It no longer waits for the back ends (sign-api / reverse-api / tts:
@@ -29,6 +34,19 @@ services:
       web:
         condition: service_started
     restart: unless-stopped
+
+  # one-shot check on every `docker compose up` (prints, then exits; nothing waits for it): CPU type, CPUs, memory and disk Docker gives the
+  # stack, missing Git LFS model files, GPU or CPU voice — with what to do about each (scripts/autodetect.py --report; read-only mounts)
+  autodetect:
+    image: python:3.11-slim-bookworm
+    command: ["python", "-I", "/w/scripts/autodetect.py", "--root", "/w", "--report"]
+    volumes:
+      - ./scripts/autodetect.py:/w/scripts/autodetect.py:ro
+      - ./models:/w/models:ro
+      - ./reverse_text2sign/models:/w/reverse_text2sign/models:ro
+    environment:
+      - THAISLM_TTS_MODE=                    # empty = this machine was never set up (./start.sh writes gpu or cpu here via the override)
+    restart: "no"
 
   web:
     build:
@@ -43,38 +61,58 @@ services:
       context: .
       dockerfile: webapp/api/Dockerfile
     volumes:
-      - ${THAISLM_MODELS_DIR:-./models/model-v10}:/app/models:ro
+      - ${THAISLM_MODELS_DIR:-./models/model-v12}:/app/models:ro
       - ./models/face-model:/app/face-model:ro          # v9 face emotion model (separate folder)
       - ${FACE_FER_DIR:-./models/face-model-ravhead-v1}:/app/face-fer:ro   # v11 face branch: expression from the face picture (independent; empty / missing folder = branch off, sign unaffected)
+      - model-cache:/cache/models                     # opt2: verified copies of the model folders (Windows bind mounts read slowly; see modules/model_sync.py)
       - ./cache/live_requests:/app/requests          # diagnosis: each utterance's landmarks + result (no video); set THAISLM_SAVE_REQUESTS= to turn off
+      - ./artifacts/eval/live_scripts:/app/live_scripts:ro   # v12 prompted live capture: prompt scripts (/sign/live?script=livel_a)
+      - ./cache/live_labeled:/app/live_labeled       # v12 prompted live capture: recorded sessions (landmarks only; stay on this machine)
     environment:
       - THAISLM_MODELS=/app/models
+      - MODEL_CACHE=${MODEL_CACHE-/cache/models}         # empty (MODEL_CACHE= docker compose up) = read the mounted folders directly, as before
       - THAISLM_FACE_MODEL=/app/face-model
       - THAISLM_FACE_FER=/app/face-fer
       - FACE_DEBUG_DIR=${FACE_DEBUG_DIR:-}                # diagnosis only: e.g. /app/requests/face_debug saves each live face call (crops + probabilities); empty = off
       - FACE_THREADS=${FACE_THREADS:-2}                 # CPU threads of the face model (≈ 4 ms per face; the sign model keeps its ORT_THREADS)
       - THAISLM_SAVE_REQUESTS=${THAISLM_SAVE_REQUESTS-/app/requests}
+      - THAISLM_CAPTURE_DIR=/app/live_labeled
+      - THAISLM_SCRIPT_DIR=/app/live_scripts
       - TTS_URL=http://tts:8001                           # the tts service (GPU, or the CPU voice when there is no GPU); a non-existent first host cost ~5 s per request
       - TTS_DEFER=${TTS_DEFER:-1}                         # 1: the result returns without waiting for the voice (the web fetches the audio); 0: audio attached to the result as in v3
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - OPENAI_MODEL=${OPENAI_MODEL:-gpt-4.1-mini}
       - OPENAI_TIMEOUT_S=8
       - ORT_THREADS=${ORT_THREADS:-}            # empty = auto: ONNX Runtime uses the machine's own core count (any CPU / Mac / Linux); set a number only to cap it
+      # Go front door (webapp/api/go; result_reporting/go_benchmark.pdf): routing, JSON → tensors, a pool of warm Python workers (concurrency),
+      # supervisor + health. Recognition is the same Python pipeline (bit-identical results). Rollback: SIGN_FRONT=python docker compose up
+      - SIGN_FRONT=${SIGN_FRONT:-go}
+      - SIGN_WORKERS=${SIGN_WORKERS:-}           # empty = auto: 1 per 6 CPUs, as many as (memory − SIGN_MEM_RESERVE_MB 4096) / SIGN_WORKER_MEM_MB 3500 allow
+      #                                          (7.5 GB laptop → 1; 16 GB / 12 threads → 2). A number = fixed. More workers = more users at once.
+      - SIGN_MEM_RESERVE_MB=${SIGN_MEM_RESERVE_MB:-}
+      - SIGN_WORKER_MEM_MB=${SIGN_WORKER_MEM_MB:-}
+      - SIGN_WORKER_ARENAS=${SIGN_WORKER_ARENAS:-}           # empty = 2 (MALLOC_ARENA_MAX of the workers: bounded memory); 0 = glibc default
+      - SIGN_WORKER_MAX_RSS_MB=${SIGN_WORKER_MAX_RSS_MB:-}   # empty = auto (recycle an idle worker above this, only while another serves)
     restart: unless-stopped
 
   tts:
     build:
       context: .
-      dockerfile: webapp/tts/Dockerfile
+      dockerfile: webapp/tts/Dockerfile.cpu      # portable default (any OS / architecture); the CUDA image + GPU: docker-compose-override/gpu.yml or the auto-detect
     volumes:
+      - model-cache:/cache/models                     # opt2: the checkpoint is loaded from its verified copy here (bind mount: 39-54 s, volume: < 1 s)
       - ${SPEECH_MODEL_DIR:-./models/Speech-model-v4-TTS}:/app/speech-model:ro   # speech v4: fine-tuned ThonburianTTS, youthful male / female voices, 7 emotions (rollback: SPEECH_MODEL_DIR=./models/Speech-model-v3-TTS)
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
+    environment:
+      - MODEL_CACHE=${MODEL_CACHE-/cache/models}         # empty = load the mounted folder directly (the old 40-85 s start)
+      # sampler (empty = the model's config.json: 12 EPSS steps + Sway -1, ~1.1 s per sentence on an RTX 2050);
+      # the old sampler (16 steps, no sway, ~1.6 s): SPEECH_NFE=16 SPEECH_SWAY=0 docker compose up
+      - SPEECH_NFE=${SPEECH_NFE:-0}
+      - SPEECH_SWAY=${SPEECH_SWAY:-}
+      - SPEECH_CFG_UNTIL=${SPEECH_CFG_UNTIL:-}
+      # latency opt3: compiled DiT swapped in after ready (~-26 % per sentence, same output quality); rollback: SPEECH_COMPILE=0 docker compose up
+      - SPEECH_COMPILE=${SPEECH_COMPILE:-1}
+    # (the NVIDIA GPU reservation lives in docker-compose-override/gpu.yml / the generated docker-compose.override.yml: requesting it on a machine
+    #  without one — any Mac, most laptops — stops the whole `up` with 'could not select device driver "nvidia"')
     restart: unless-stopped
 
 # ---- reverse part's back end: Thai / English text or speech → Thai Sign Language avatar (reverse_text2sign/)
@@ -106,4 +144,5 @@ services:
     restart: unless-stopped
 
 volumes:
+  model-cache:              # opt2: verified copies of the mounted model folders (fills itself at the first start; safe to delete: `docker volume rm thaislm_model-cache`)
   reverse-avatars:          # reverse part: content-addressed optimised characters (rebuilt automatically if deleted)

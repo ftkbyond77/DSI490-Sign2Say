@@ -91,17 +91,20 @@ def test_fit_to_character(engine, vrm):
 # ---------------------------------------------------------------- v2
 def test_strokes_are_not_changed(engine):
     """transitions / tempo may change between signs, never inside a stroke: arm and finger rotations of every stroke frame equal
-    the library clip (retimed, held ends possibly shortened); only head / neck (sentence non-manuals) may differ."""
+    the library clip (retimed, held ends possibly shortened) after the per-clip hand repair (v3, hands.py); only head / neck
+    (sentence non-manuals) may differ. The collision repair (v3) is switched off here — it is tested below."""
     from t2s.motion.compose import retime, timing
+    from t2s.motion.hands import natural
     from t2s.motion.rig import BONE_INDEX
     keep = [i for b, i in BONE_INDEX.items() if b not in ("head", "neck")]
-    ir, mo = engine.run("ฉันชอบกินไข่", nmm=False, phrasebook=False)
+    ir, mo = engine.run("ฉันชอบกินไข่", nmm=False, phrasebook=False, collide=False)
     q, _ = decode(mo)
     for s in mo["segments"]:
         if s["kind"] != "sign":
             continue
         u = ir.units[s["unit"]]
         lq, lm, info = engine.lib.get(u.concept)
+        lq = natural(lq, dominant="right")
         a, b = info["stroke"]
         ref, _ = retime(lq[a:b], lm[a:b], timing().get("stroke_speed", 1.0))
         got = q[s["start"]:s["end"]]
@@ -178,3 +181,95 @@ def test_face_contact_depth(engine):
     inside = (np.abs(L[..., 0]) < 0.07) & (L[..., 1] > -0.05) & (L[..., 1] < 0.13)
     gap = np.where(inside, zf - L[..., 2], np.inf).min()
     assert -0.02 < gap < 0.08, gap
+
+
+# ---------------------------------------------------------------- v3: hands outside the body, natural hands (result_v3.md)
+SENTENCES_V3 = ["ฉันชอบกินไข่", "สวัสดีครับ ผมชื่อสมชาย", "ฉันไม่เข้าใจ ช่วยพูดช้าๆ ได้ไหม", "ขอบคุณมากครับ", "วันนี้อากาศร้อนมาก",
+                "ชอบ"]
+
+
+def _flags(q, body=None):
+    from t2s.eval.contacts import frame_flags, summarise
+    return summarise(frame_flags(q, body))
+
+
+@pytest.mark.parametrize("text", SENTENCES_V3)
+def test_no_body_penetration(engine, text):
+    """no hand or forearm inside the torso / head, no hand inside the other forearm, hands barely touch (< 3 % of frames
+    within 1 cm), measured on the avatar's own mesh (t2s/motion/body.py)."""
+    _, mo = engine.run(text, phrasebook=False)
+    q, _ = decode(mo)
+    f = _flags(q)
+    assert f["torso_hand"] == 0 and f["torso_arm"] == 0 and f["head_hand"] == 0 and f["hand_arm"] == 0, f
+    assert f["hand_hand"] < 0.03, f
+
+
+def test_penetrations_were_real(engine):
+    """the same sentences without the collision repair DO penetrate (the test above is not vacuous): v2 showed a forearm inside
+    the jacket in most sentences and the hand of ชอบ 8 cm inside the chest."""
+    bad = 0
+    for t in SENTENCES_V3:
+        _, mo = engine.run(t, phrasebook=False, collide=False)
+        f = _flags(decode(mo)[0])
+        bad += (f["torso_hand"] + f["torso_arm"]) > 0
+    assert bad >= 3, bad
+
+
+def test_collide_keeps_clean_frames():
+    """motion without contact is returned bit-identical (rest / neutral poses are collision-free by construction)."""
+    from t2s.motion.body import get_body
+    from t2s.motion.collide import resolve
+    from t2s.motion.compose import neutral_pose, transition
+    m0 = np.zeros((1, 12), np.float32)
+    tq, _ = transition(rest_pose(), neutral_pose(), m0[0], m0[0], 20)
+    q = np.concatenate([rest_pose()[None], tq, neutral_pose()[None], tq[::-1], rest_pose()[None]])
+    out, rep = resolve(q, get_body(), report=True)
+    assert rep["frames_changed"] == 0 and np.array_equal(out, q)
+
+
+@pytest.mark.parametrize("text", ["ฉันชอบกินไข่", "สวัสดีครับ ผมชื่อสมชาย", "บ้าน", "มาก"])
+def test_hands_natural(engine, text):
+    """no untracked T-pose hand (straight fingers, thumb out), no knuckle bent past anatomy (sideways > 30° / backwards > 35°),
+    neighbouring fingers through each other in < 15 % of frames (v2: บ้าน 100 %)."""
+    _, mo = engine.run(text, phrasebook=False)
+    f = _flags(decode(mo)[0])
+    assert f["hand_dead"] == 0 and f["finger_hyper"] == 0, f
+    assert f["finger_cross"] < 0.15, f
+
+
+def test_letters_keep_their_handshape(engine):
+    """fingerspelling letters are not knuckle-limited: เอ holds a wide spread in every frame of its recording (a handshape)."""
+    from t2s.motion.hands import natural
+    from t2s.motion.rig import BONE_INDEX
+    q, _, _ = engine.lib.get("เอ")
+    out = natural(q, letter=True)
+    mcp = [BONE_INDEX[f"right{f}Proximal"] for f in ("Index", "Middle", "Ring", "Little")]
+    assert np.allclose(out[:, mcp], q[:, mcp], atol=1e-6)
+
+
+def test_resting_arm_is_the_rest_pose(engine):
+    """ชอบ (the reported case): the non-dominant hand hung inside the jacket at the hip; it now rests like the rest pose
+    (arm at the side, relaxed fingers) and the signing hand is in front of the chest, not in it."""
+    from t2s.motion.hands import natural
+    from t2s.motion.rig import BONE_INDEX
+    q, _, info = engine.lib.get("ชอบ")
+    a, b = info["stroke"]
+    out = natural(q, dominant="right")[a:b]
+    ang = np.degrees(2 * np.arccos(np.clip(np.abs((out[:, BONE_INDEX["leftUpperArm"]] * rest_pose()[BONE_INDEX["leftUpperArm"]]).sum(-1)), 0, 1)))
+    assert np.median(ang) < 3, np.median(ang)
+
+
+@pytest.mark.parametrize("vrm", _bodies(), ids=lambda p: p.name)
+def test_collide_every_character(engine, vrm):
+    """every character's own mesh gives collision proxies, and its fitted motion stays out of its own body."""
+    from t2s.motion.body import Body
+    from t2s.motion.fit import Fit
+    from t2s.motion.rig import Rig, get_rig
+    body_rig = Rig(vrm)
+    fit = Fit(body_rig, get_rig())
+    body = Body(vrm, body_rig)
+    assert {"chest", "head"} <= set(body.regions) or {"spine", "head"} <= set(body.regions)
+    for t in ("ฉันชอบกินไข่", "ขอบคุณมากครับ"):
+        _, mo = engine.run(t, phrasebook=False, fit=None if fit.identity else fit)
+        f = _flags(decode(mo)[0], body)
+        assert f["torso_hand"] < 0.01 and f["torso_arm"] < 0.01, (vrm.name, t, f)

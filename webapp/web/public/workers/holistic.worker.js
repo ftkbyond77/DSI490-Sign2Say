@@ -9,7 +9,9 @@
  * pose wrist — and the result is accepted only if it sits on the pose wrist. OFF unless the page sends {recover:true} (localStorage "thaislm.hand.recover" = "1"):
  * real-Chrome A/B on the iPhone clips: ≤ 1 point fewer missing hands, p95 frame time 64 → 216 ms.
  *
- * Messages in : {type:"init", prefer:"GPU"|"CPU", last, recover, smooth}  ·  {type:"detect", id, t, bmp, face}  ·  {type:"close"}
+ * Full-frame hand fill (phase 4, port of modules/hand_recovery.HandFill): ON unless the page sends {fill:false} — see fillHands below.
+ *
+ * Messages in : {type:"init", prefer:"GPU"|"CPU", last, recover, smooth, fill}  ·  {type:"detect", id, t, bmp, face}  ·  {type:"close"}
  * Messages out: {type:"ready", delegate, face, remember} | {type:"fail", message} | {type:"frame", id, frame, bs} | {type:"error", id, message}
  */
 importScripts("/mediapipe/vision_bundle.js");   // defines the global `Vision` (copied from @mediapipe/tasks-vision by scripts/copy-mediapipe.mjs)
@@ -182,6 +184,70 @@ function recoverHands(bmp, frame) {
   return got;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------------- full-frame hand fill
+// Phase 4 (port of modules/hand_recovery.HandFill / assign_fill, same rules): Holistic finds hands only through a pose-guided ROI, so a hand raised
+// beside / in front of the face with the forearm out of the frame, fists at the face or palms pressed together are often missed. A full-frame Hand
+// Landmarker (own palm detector, VIDEO-mode tracking) fills a side Holistic did not return. User's webcam clip, labelled per second (Python, same
+// rules): hand recall 0.80 → 0.89, both-of-two-visible 0.54 → 0.73, false hands with no hand visible 0.03 → 0.03. ON by default; localStorage
+// "thaislm.hand.fill" = "0" turns it off. Runs only on frames with a missing side; after empty answers it pauses a couple of frames (hands down).
+let fillLm = null, fillOn = true, fillT = 0, fillIdle = 0, fillSkip = 0;
+
+function sameHand(a, b, W, H) {                        // the same hand when the 21 points coincide on average (< 0.25 hand size); wrists alone are not enough
+  const pb = toPx(b, W, H), pa = toPx(a, W, H);
+  let d = 0; for (let j = 0; j < 21; j++) d += Math.hypot(pa[j][0] - pb[j][0], pa[j][1] - pb[j][1]);
+  return d / 21 < 0.25 * Math.max(sizeOf(pb), 1);
+}
+
+/** frame: pack() output (mutated); cands: full-frame Hand Landmarker hands [[x,y,z]×21]. Returns the number of sides filled. */
+function assignFill(frame, cands, W, H, k = 1.0) {
+  const pose = frame.pose;
+  if (!pose || pose.length < 33 || !(pose[11][3] > 0) || !(pose[12][3] > 0)) return 0;      // no shoulders = no body to check a hand against
+  const sw = Math.hypot((pose[11][0] - pose[12][0]) * W, (pose[11][1] - pose[12][1]) * H);
+  if (!(sw > 0)) return 0;
+  const hands = { L: frame.lh, R: frame.rh }, used = new Set();
+  let n = 0;
+  for (const s of ["L", "R"]) {
+    if (hands[s].length === 21) continue;
+    const o = s === "L" ? "R" : "L", ws = SIDE[s].wrist, wo = SIDE[o].wrist, oHas = hands[o].length === 21;
+    let best = -1, bd = 1e9;
+    cands.forEach((c, j) => {
+      if (used.has(j) || (oHas && sameHand(c, hands[o], W, H))) return;
+      const wd = Math.hypot((c[0][0] - pose[ws][0]) * W, (c[0][1] - pose[ws][1]) * H) / sw;
+      const od = Math.hypot((c[0][0] - pose[wo][0]) * W, (c[0][1] - pose[wo][1]) * H) / sw;
+      if (wd < bd && (wd <= od || oHas)) { best = j; bd = wd; }
+    });
+    if (best >= 0 && bd <= k) { hands[s] = cands[best]; used.add(best); n++; }
+  }
+  if (n) frame.fl = [frame.lh.length !== 21 && hands.L.length === 21 ? 1 : 0, frame.rh.length !== 21 && hands.R.length === 21 ? 1 : 0];   // the server keeps a filled hand only in a real gap (pipeline.prune_filled_hands)
+  frame.lh = hands.L; frame.rh = hands.R;
+  return n;
+}
+
+function fillHands(bmp, frame, t) {
+  if (!fillOn || !fillLm || !frame || (frame.lh.length === 21 && frame.rh.length === 21)) return 0;
+  if (fillSkip > 0) { fillSkip--; return 0; }
+  fillT = Math.max(fillT + 1, Math.round(t));            // VIDEO mode needs increasing timestamps
+  const r = fillLm.detectForVideo(bmp, fillT);
+  const cands = (r && r.landmarks || []).map((h) => h.map((p) => [r4(p.x), r4(p.y), r4(p.z)]));
+  const n = cands.length ? assignFill(frame, cands, bmp.width, bmp.height) : 0;
+  if (n) { fillIdle = 0; return n; }
+  fillIdle++; if (fillIdle >= 3) { fillSkip = 2; fillIdle = 0; }   // nothing to add (hands down / the one hand Holistic already has): look again every 3rd frame
+  return 0;
+}
+
+async function initFill() {
+  if (fillLm || !fillOn) return;
+  const fileset = await filesetP;
+  const buf = new Uint8Array(await fetch("/models/hand_landmarker.task").then((r) => { if (!r.ok) throw new Error("hand model " + r.status); return r.arrayBuffer(); }));
+  const opts = (delegate) => ({ baseOptions: { modelAssetBuffer: buf.slice(), delegate }, runningMode: "VIDEO", numHands: 2,
+    minHandDetectionConfidence: 0.4, minHandPresenceConfidence: 0.4, minTrackingConfidence: 0.4 });
+  let err = null;
+  for (const d of ["GPU", "CPU"]) {
+    try { fillLm = await Vision.HandLandmarker.createFromOptions(fileset, opts(d)); console.debug("[hand-fill] delegate", d); return; } catch (e) { fillLm = null; err = e; }
+  }
+  console.warn("[hand-fill] unavailable (Holistic hands only):", String((err && err.message) || err).slice(0, 200));
+}
+
 async function initHand() {
   if (handLm) return;
   try {
@@ -219,6 +285,7 @@ function dispose() { try { handLm && handLm.close(); } catch (e) { /* closed */ 
 async function init(prefer, last, opts) {
   dispose();
   recoverOn = !!(opts && opts.recover === true); smoothOn = !!(opts && opts.smooth); rs = newState();
+  fillOn = !(opts && opts.fill === false); fillT = 0; fillIdle = 0; fillSkip = 0;
   filesetP = filesetP || Vision.FilesetResolver.forVisionTasks("/mediapipe/wasm");
   modelP = modelP || fetch("/models/holistic_landmarker.task")
     .then((r) => { if (!r.ok) throw new Error("model " + r.status); return r.arrayBuffer(); })
@@ -244,7 +311,7 @@ async function init(prefer, last, opts) {
 self.onmessage = async (e) => {
   const m = e.data;
   if (m.type === "init") {
-    try { const r = await init(m.prefer, m.last, m); if (recoverOn) initHand(); self.postMessage({ type: "ready", ...r }); }
+    try { const r = await init(m.prefer, m.last, m); if (recoverOn) initHand(); if (fillOn) initFill().catch((e) => console.warn("[hand-fill] unavailable:", e)); self.postMessage({ type: "ready", ...r }); }
     catch (err) { self.postMessage({ type: "fail", message: String((err && err.message) || err) }); }
   } else if (m.type === "detect") {
     try {
@@ -253,6 +320,7 @@ self.onmessage = async (e) => {
       lm.detectForVideo(m.bmp, m.t, (res) => { frame = pack(res, m.t); });
       let rec = 0;
       if (frame) { try { rec = recoverHands(m.bmp, frame); } catch (e3) { rec = 0; } }           // never let the recovery layer break a frame
+      if (frame) { try { rec += fillHands(m.bmp, frame, m.t); } catch (e4) { /* never let the fill break a frame */ } }
       let bs = null;
       if (m.face && faceLm && frame && frame.face.length && faceN++ % 8 === 0) {      // blendshapes every 8th frame (same cadence as the main-thread path)
         let g = null;

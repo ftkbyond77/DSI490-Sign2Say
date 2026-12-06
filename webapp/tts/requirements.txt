@@ -1,6 +1,10 @@
 # tts service: fastapi + MMS-TTS Thai (fallback voice); the v3 model's packages are installed in the Dockerfile
 fastapi==0.115.12
 uvicorn[standard]==0.34.2
-transformers>=4.51.3
+# Hugging Face stack pinned to the last image that built and ran (2026-12-04): an unpinned transformers (needs huggingface-hub>=2.4)
+# met a hub that a later package (f5-tts deps) held at 1.x → "huggingface-hub>=2.4.0,<3.0 is required" at build time
+transformers==5.23.0
+huggingface_hub==1.33.0
+tokenizers==0.23.3
 soundfile==0.13.1
 praat-parselmouth==0.4.7   # emotion prosody layer (PSOLA) in the v4 model's tts.py

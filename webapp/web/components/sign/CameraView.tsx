@@ -64,7 +64,7 @@ export function CameraFeed({ engine: e, onOpen, label = "เปิดกล้�
 }
 
 /** “ตรวจพบ” — which parts MediaPipe finds right now. */
-export function Seen({ e }: { e: SignEngine }) {
+export function Seen({ e }: { e: Pick<SignEngine, "seen"> }) {
   const s = e.seen;
   const c = (ok: boolean, l: string) => <span className={ok ? "on" : ""}>{ok ? `✓ ${l}` : l}</span>;
   return <div className="seen" aria-label="สิ่งที่กล้องเห็น">{c(s.body, "ตัว")}{c(s.face, "หน้า")}{c(s.left, "มือซ้าย")}{c(s.right, "มือขวา")}</div>;

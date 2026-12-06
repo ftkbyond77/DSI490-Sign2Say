@@ -581,6 +581,11 @@ def main():
     ap.add_argument("step", choices=["ledger", "deep", "labels"])
     ap.add_argument("--tag", default="v8.1")
     ap.add_argument("--sets", default="")
+    ap.add_argument("--bank_v11", default="", help='v11: JSON, e.g. {"lam": 0.05, "which": ["enc", "lm"]}')
+    ap.add_argument("--spot_override", default="", help="v11: JSON merged into the version's spotting settings")
+    ap.add_argument("--out", default=""); ap.add_argument("--openset", action="store_true"); ap.add_argument("--folds", type=int, default=4)
+    ap.add_argument("--write_groups", action="store_true"); ap.add_argument("--openset_set", default="iso_tune"); ap.add_argument("--old", default="v10")
+    ap.add_argument("--cand", default="", help="v12: ladder flags (JSON merged into spotting settings)"); ap.add_argument("--freeze", action="store_true")
     a = ap.parse_args()
     dict(ledger=cmd_ledger, deep=cmd_deep, labels=cmd_labels)[a.step](a)
 

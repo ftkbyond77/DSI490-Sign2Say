@@ -28,6 +28,19 @@ def enabled():
     return os.environ.get("THAISLM_HAND_RECOVERY", "1").strip().lower() not in ("0", "false", "off", "no")
 
 
+def reacquire():
+    """v11 arm X2: full-frame Hand Landmarker re-acquisition while the pose-guided ROI has lost a RAISED hand (adaptive Lab4 method D)"""
+    return os.environ.get("THAISLM_HAND_REACQUIRE", "0").strip().lower() in ("1", "true", "on", "yes")
+
+
+def detector_path():
+    """v11 arm X1: a pose-independent hand detector (YOLO, artifacts/runs/v11-hand-detector) — research / server opt-in (Ultralytics AGPL)"""
+    if os.environ.get("THAISLM_HAND_DETECTOR", "0").strip().lower() not in ("1", "true", "on", "yes"):
+        return None
+    p = Path(os.environ.get("THAISLM_HAND_DETECTOR_WEIGHTS", Path(__file__).resolve().parents[1] / "artifacts" / "runs" / "v11-hand-detector" / "weights" / "best.pt"))
+    return p if p.exists() else None
+
+
 def smoothing():
     return os.environ.get("THAISLM_HAND_SMOOTH", "0").strip().lower() in ("1", "true", "on", "yes")
 
@@ -174,7 +187,14 @@ class HandRecovery:
         self.fails = {"L": 0, "R": 0}
         self.filt = {"L": _HandSmoother(), "R": _HandSmoother()}
         self.i = 0
-        self.stats = {"holistic": 0, "recovered": 0, "frames": 0}
+        self.stats = {"holistic": 0, "recovered": 0, "frames": 0, "reacquired": 0, "detector": 0}
+        self.reacq = reacquire()
+        dp = detector_path()
+        self.det = None
+        if dp is not None:
+            from ultralytics import YOLO
+            self.det = YOLO(str(dp))
+        self._full = (-1, [])                                  # (frame index, full-frame candidates) — computed at most once per frame
 
     def close(self):
         self.net.close()
@@ -231,9 +251,43 @@ class HandRecovery:
                     continue                                                           # that is the other hand
                 self.fails[side] = 0
                 return lm
+        # v11 X1 / X2: candidates that do not depend on the pose ROI, tried only for a RAISED hand (or one whose wrist the pose lost)
+        if (self.reacq or self.det is not None) and (pr is None or _raised(pose, side)):
+            for lm, score, src in self._full_frame(rgb):
+                if score < 0.6:
+                    continue
+                if not _plausible(lm, pose, side, hw, 0.9) and not (pv is not None and self.i - pv[1] <= 2 and pose[SIDE[side]["wrist"], 3] < 0.3):
+                    continue
+                if not self._size_ok(lm, pose, side, hw):
+                    continue
+                if other is not None and np.linalg.norm(_px(lm, hw)[0] - _px(other, hw)[0]) < 0.25 * _size(_px(other, hw)):
+                    continue
+                self.fails[side] = 0
+                self.stats["detector" if src == "det" else "reacquired"] += 1
+                return lm
         self.fails[side] += 1
         self.cool[side] = 0 if not rois else 2 if self.fails[side] < 3 else min(2 * self.fails[side], 10)   # a hand that is really absent is tried less and less often
         return None
+
+    def _full_frame(self, rgb):
+        """hands found without the pose: X1 = detector boxes → zoomed crops → landmarks; X2 = the Hand Landmarker on the whole frame"""
+        if self._full[0] == self.i:
+            return self._full[1]
+        hw = rgb.shape[:2]
+        out = []
+        if self.det is not None:
+            r = self.det.predict(rgb, imgsz=640, conf=0.35, verbose=False)[0]
+            for (x0, y0, x1, y1) in r.boxes.xyxy.cpu().numpy():
+                c = np.array([(x0 + x1) / 2, (y0 + y1) / 2], np.float32); sz = 1.6 * max(x1 - x0, y1 - y0, 24.0)
+                crop, M = _crop(rgb, c, sz, self.out, 0.0)
+                for lm, score in self._detect(crop):
+                    out.append((_back(lm, M, self.out, hw), score, "det"))
+        if self.reacq:
+            for lm, score in self._detect(rgb):
+                lm = lm.copy()                                  # already in full-frame normalised coordinates
+                out.append((lm, score, "full"))
+        self._full = (self.i, out)
+        return out
 
     def apply(self, rgb, pose, lh, rh, t_ms=0.0):
         hw = rgb.shape[:2]
@@ -260,3 +314,97 @@ class HandRecovery:
         self.i += 1
         self.stats["frames"] += 1
         return res["L"], res["R"]
+
+
+# ---------------------------------------------------------------------------------------------------------------------------- full-frame fill
+def fill_enabled():
+    return os.environ.get("THAISLM_HAND_FILL", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def same_hand(a, b, hw):
+    """two 21-point hands are the same hand when their points coincide on average (< 0.25 of the hand size). Wrists alone are not enough:
+    palms pressed together have their wrists side by side."""
+    pa, pb = _px(a, hw), _px(b, hw)
+    return float(np.mean(np.linalg.norm(pa - pb, axis=1))) < 0.25 * max(_size(pb), 1.0)
+
+
+def assign_fill(pose, hands, cands, hw, k=1.0):
+    """hands {"L", "R"} (zeros = missing) + full-frame Hand Landmarker candidates → hands with the missing sides filled.
+    A candidate fills side s when (1) it is not the hand Holistic already has on the other side (same_hand), (2) its wrist is within k shoulder
+    widths of side s's pose wrist, and (3) it is nearer to that wrist than to the other side's — unless the other side is already taken by Holistic
+    (then the remaining hand can only be this one). No shoulders in the pose → nothing is filled (no body to check a hand against)."""
+    H, W = hw
+    if pose[11, 3] <= 0 or pose[12, 3] <= 0:
+        return hands, 0
+    sw = float(np.linalg.norm((pose[11, :2] - pose[12, :2]) * np.array([W, H], np.float32)))
+    if sw <= 0:
+        return hands, 0
+    used, n = set(), 0
+    for s in "LR":
+        if hands[s].any():
+            continue
+        o = "R" if s == "L" else "L"
+        best, bd = None, 1e9
+        for j, c in enumerate(cands):
+            if j in used or (hands[o].any() and same_hand(c, hands[o], hw)):
+                continue
+            wd = float(np.linalg.norm(_px(c, hw)[0] - pose[SIDE[s]["wrist"], :2] * np.array([W, H], np.float32))) / sw
+            od = float(np.linalg.norm(_px(c, hw)[0] - pose[SIDE[o]["wrist"], :2] * np.array([W, H], np.float32))) / sw
+            if wd < bd and (wd <= od or hands[o].any()):
+                best, bd = j, wd
+        if best is not None and bd <= k:
+            hands = dict(hands); hands[s] = cands[best].astype(np.float32); used.add(best); n += 1
+    return hands, n
+
+
+class HandFill:
+    """Phase 4 (extractor fix): a full-frame Hand Landmarker (its own palm detector, VIDEO-mode tracking) fills a hand Holistic did not return.
+    Holistic finds hands only through a pose-guided ROI, so a hand raised beside / in front of the face with the forearm out of the frame, fists at
+    the face, or palms pressed together are often missed (user's webcam clip, labelled per second: hand recall 0.80 → 0.88, both-of-two-visible
+    0.54 → 0.71, one-visible 0.86 → 0.92, false hands with no hand visible 0.03 → 0.03). Runs only on frames with a missing side.
+    THAISLM_HAND_FILL=0 = off. Same rules as webapp/web/public/workers/holistic.worker.js (fillHands)."""
+
+    def __init__(self, near=None, conf=0.4):
+        from mediapipe.tasks.python import BaseOptions, vision
+        self.net = vision.HandLandmarker.create_from_options(vision.HandLandmarkerOptions(
+            base_options=BaseOptions(model_asset_path=str(hand_model_path(near))), running_mode=vision.RunningMode.VIDEO, num_hands=2,
+            min_hand_detection_confidence=conf, min_hand_presence_confidence=conf, min_tracking_confidence=conf))
+        self.last_t, self.filled = -1, 0
+        self.last = (False, False)                                                 # (left, right) filled on the last frame
+
+    def close(self):
+        self.net.close()
+
+    def apply(self, rgb, pose, lh, rh, t_ms):
+        self.last = (False, False)
+        if lh.any() and rh.any():
+            return lh, rh
+        import mediapipe as mp
+        t = max(int(t_ms), self.last_t + 1); self.last_t = t                       # VIDEO mode needs increasing timestamps
+        r = self.net.detect_for_video(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(rgb)), t)
+        cands = [np.array([(p.x, p.y, p.z) for p in h], np.float32) for h in r.hand_landmarks]
+        hands, n = assign_fill(pose, {"L": lh, "R": rh}, cands, rgb.shape[:2])
+        self.filled += n
+        self.last = (not lh.any() and hands["L"].any(), not rh.any() and hands["R"].any())
+        return hands["L"], hands["R"]
+
+
+def keep_fill(filled, has, t, max_gap_s):
+    """filled [T] bool (a hand of this side came from the fill), has [T] bool (the side has a hand, filled or not), t [T] seconds →
+    filled frames to KEEP. A fill inside a gap of Holistic's own hand that is bounded by real hands on both sides and no longer than max_gap_s
+    is dropped: the standard schema interpolates such a gap (modules/schema.fill_hand_gaps), exactly as before the fill existed. Only longer
+    gaps and gaps at the start / end of the utterance (no interpolation there) keep the filled hand."""
+    filled, has = np.asarray(filled, bool), np.asarray(has, bool)
+    real = has & ~filled
+    keep = filled.copy()
+    T, i = len(real), 0
+    while i < T:
+        if real[i]:
+            i += 1; continue
+        j = i
+        while j < T and not real[j]:
+            j += 1
+        if i > 0 and j < T and (t[j] - t[i - 1]) <= max_gap_s + 1e-6:              # bounded and short: the interpolation covers it
+            keep[i:j] = False
+        i = j
+    return keep
