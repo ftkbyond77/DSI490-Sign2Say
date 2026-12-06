@@ -111,6 +111,9 @@ services:
       - SPEECH_CFG_UNTIL=${SPEECH_CFG_UNTIL:-}
       # latency opt3: compiled DiT swapped in after ready (~-26 % per sentence, same output quality); rollback: SPEECH_COMPILE=0 docker compose up
       - SPEECH_COMPILE=${SPEECH_COMPILE:-1}
+      # /speak advanced setting: the OpenAI voice (opt-in on the page; local v4 stays the default). No key = the option is shown as unavailable.
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OPENAI_VOICE_MODEL=${OPENAI_VOICE_MODEL:-gpt-realtime-2.1-mini}
     # (the NVIDIA GPU reservation lives in docker-compose-override/gpu.yml / the generated docker-compose.override.yml: requesting it on a machine
     #  without one — any Mac, most laptops — stops the whole `up` with 'could not select device driver "nvidia"')
     restart: unless-stopped

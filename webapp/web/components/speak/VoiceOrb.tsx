@@ -4,14 +4,12 @@
 import { Canvas, useFrame } from "@react-three/fiber";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
+import type { Bands } from "@/lib/ttsPlayer";
+import { MOOD_COLORS } from "@/lib/moodColors";
 
 export type OrbPhase = "idle" | "busy" | "speaking";
 
-/** two colours per mood (core → rim), in the app's teal family for neutral */
-export const MOOD_COLORS: Record<string, [string, string]> = {
-  neutral: ["#0e7c7d", "#8fd6d0"], happy: ["#f59e0b", "#ffe08a"], sad: ["#3b5bdb", "#9cc3ff"], angry: ["#d6336c", "#ff9a8b"],
-  surprise: ["#7048e8", "#d0bfff"], fear: ["#4c3fa8", "#a5b4fc"], disgust: ["#5c8a2e", "#c5e48b"],
-};
+export { MOOD_COLORS };
 
 // 3D simplex noise (Ashima Arts / Stefan Gustavson, MIT)
 const NOISE = /* glsl */ `
@@ -40,22 +38,23 @@ float snoise(vec3 v){
 }`;
 
 const VERT = /* glsl */ `
-uniform float uTime; uniform float uAmp; uniform float uBusy;
+uniform float uTime; uniform float uAmp; uniform float uBusy; uniform float uLow; uniform float uHigh; uniform float uKick;
 varying vec3 vN; varying vec3 vV; varying float vD;
 ${NOISE}
 void main(){
   float n = snoise(normal * 1.4 + vec3(0.0, uTime * 0.32, uTime * 0.18));
-  float fine = snoise(normal * 3.2 - vec3(uTime * 0.9)) * (0.25 + uAmp);
+  float fine = snoise(normal * 3.4 - vec3(uTime * 1.1)) * (0.2 + uHigh * 1.8);
   float ripple = sin(position.y * 9.0 + uTime * 7.0) * 0.035 * uBusy;
-  float d = n * (0.07 + uAmp * 0.30) + fine * 0.06 + ripple;
-  vec3 p = position + normal * d;
+  float cone = sin(normal.z * 10.0 - uTime * 9.0) * 0.045 * uKick;          // a ring running out from the front, like a speaker cone on a beat
+  float d = n * (0.06 + uAmp * 0.30) + fine * 0.05 + ripple + cone;
+  vec3 p = position * (1.0 + uLow * 0.24 + uKick * 0.10) + normal * d;   // the whole orb pushes out with the low voice and each syllable
   vec4 mv = modelViewMatrix * vec4(p, 1.0);
   vN = normalize(normalMatrix * normal); vV = normalize(-mv.xyz); vD = d;
   gl_Position = projectionMatrix * mv;
 }`;
 
 const FRAG = /* glsl */ `
-uniform vec3 uA; uniform vec3 uB; uniform float uAmp;
+uniform vec3 uA; uniform vec3 uB; uniform float uAmp; uniform float uKick;
 varying vec3 vN; varying vec3 vV; varying float vD;
 void main(){
   vec3 n = normalize(vN), v = normalize(vV);
@@ -65,28 +64,42 @@ void main(){
   float spec = pow(max(dot(reflect(-L, n), v), 0.0), 28.0);
   vec3 c = mix(uA, uB, clamp(0.15 + diff * 0.75 + vD * 2.5, 0.0, 1.0));
   c += f * (0.30 + uAmp * 0.45) * mix(uB, vec3(1.0), 0.5);
-  c += spec * 0.55;
+  c += spec * 0.55 + f * uKick * 0.35;
   gl_FragColor = vec4(c, 1.0);
 }`;
 
-function Blob({ phase, mood, level, still }: { phase: OrbPhase; mood: string; level: () => number; still: boolean }) {
+type Follow = { lv: number; low: number; mid: number; high: number; slow: number; kick: number; lastKick: number };
+const follow = (x: number, target: number, dt: number, up = 35, down = 7) => x + (target - x) * (1 - Math.exp(-dt * (target > x ? up : down)));
+
+function Blob({ phase, mood, bands, still, onLevel, onBeat }: { phase: OrbPhase; mood: string; bands: () => Bands; still: boolean;
+  onLevel: (lv: number) => void; onBeat: () => void }) {
   const mesh = useRef<THREE.Mesh>(null);
   const u = useMemo(() => ({
-    uTime: { value: 0 }, uAmp: { value: 0 }, uBusy: { value: 0 },
+    uTime: { value: 0 }, uAmp: { value: 0 }, uBusy: { value: 0 }, uLow: { value: 0 }, uHigh: { value: 0 }, uKick: { value: 0 },
     uA: { value: new THREE.Color(MOOD_COLORS.neutral[0]) }, uB: { value: new THREE.Color(MOOD_COLORS.neutral[1]) },
   }), []);
   const ta = useMemo(() => new THREE.Color(), []), tb = useMemo(() => new THREE.Color(), []);
+  const f = useRef<Follow>({ lv: 0, low: 0, mid: 0, high: 0, slow: 0, kick: 0, lastKick: 0 });
   useFrame((_, dt) => {
-    const d = Math.min(dt, 0.05);
+    const d = Math.min(dt, 0.05), F = f.current;
     const [a, b] = MOOD_COLORS[mood] ?? MOOD_COLORS.neutral;
     ta.set(a); tb.set(b);
     u.uA.value.lerp(ta, 1 - Math.exp(-d * 3)); u.uB.value.lerp(tb, 1 - Math.exp(-d * 3));
-    if (still) { u.uAmp.value = phase === "speaking" ? 0.25 : 0.02; return; }
-    u.uTime.value += d * (phase === "busy" ? 1.8 : 1);
-    const target = phase === "speaking" ? 0.12 + level() * 1.1 : phase === "busy" ? 0.18 : 0.03;
-    u.uAmp.value += (target - u.uAmp.value) * (1 - Math.exp(-d * (phase === "speaking" ? 18 : 4)));
+    // the voice, followed like a speaker: fast attack, slower release; a syllable onset (level jumps over its slow average) = a beat
+    const x = phase === "speaking" ? bands() : { level: 0, low: 0, mid: 0, high: 0 };
+    F.lv = follow(F.lv, x.level, d); F.low = follow(F.low, x.low, d, 30, 6); F.mid = follow(F.mid, x.mid, d, 25, 6); F.high = follow(F.high, x.high, d, 40, 9);
+    F.slow += (x.level - F.slow) * (1 - Math.exp(-d * 2.5));
+    F.lastKick += d;
+    if (x.level - F.slow > 0.13 && F.lastKick > 0.17) { F.kick = 1; F.lastKick = 0; onBeat(); }
+    F.kick *= Math.exp(-d * 8);
+    onLevel(F.lv);
+    if (still) { u.uAmp.value = phase === "speaking" ? 0.2 : 0.02; u.uLow.value = u.uKick.value = 0; return; }
+    u.uTime.value += d * (phase === "busy" ? 1.8 : 1 + F.lv * 2.2);
+    const target = phase === "speaking" ? 0.08 + F.mid * 1.2 : phase === "busy" ? 0.18 : 0.03;
+    u.uAmp.value += (target - u.uAmp.value) * (1 - Math.exp(-d * (phase === "speaking" ? 20 : 4)));
+    u.uLow.value = Math.min(1, F.low * 1.8); u.uHigh.value = Math.min(1, F.high * 1.6); u.uKick.value = F.kick;
     u.uBusy.value += ((phase === "busy" ? 1 : 0) - u.uBusy.value) * (1 - Math.exp(-d * 4));
-    if (mesh.current) { mesh.current.rotation.y += d * 0.15; mesh.current.rotation.x = Math.sin(u.uTime.value * 0.2) * 0.15; }
+    if (mesh.current) { mesh.current.rotation.y += d * (0.15 + F.lv * 0.6); mesh.current.rotation.x = Math.sin(u.uTime.value * 0.2) * 0.15; }
   });
   return (
     <mesh ref={mesh}>
@@ -96,8 +109,11 @@ function Blob({ phase, mood, level, still }: { phase: OrbPhase; mood: string; le
   );
 }
 
-export default function VoiceOrb({ phase, mood, level }: { phase: OrbPhase; mood: string; level: () => number }) {
+export default function VoiceOrb({ phase, mood, bands }: { phase: OrbPhase; mood: string; bands: () => Bands }) {
   const host = useRef<HTMLDivElement>(null);
+  const halo = useRef<HTMLSpanElement>(null);
+  const rings = useRef<HTMLSpanElement[]>([]);
+  const ringN = useRef(0);
   const [visible, setVisible] = useState(true);
   const [still, setStill] = useState(false);
   useEffect(() => {
@@ -111,11 +127,24 @@ export default function VoiceOrb({ phase, mood, level }: { phase: OrbPhase; mood
     document.addEventListener("visibilitychange", vis);
     return () => { mq.removeEventListener("change", upd); io.disconnect(); document.removeEventListener("visibilitychange", vis); };
   }, []);
+  // DOM layers behind the orb: a glow that breathes with the voice and a ring sent out on every syllable (Web Animations, no React renders)
+  const onLevel = (lv: number) => {
+    const h = halo.current; if (!h) return;
+    h.style.transform = `scale(${(0.86 + lv * 0.42).toFixed(3)})`; h.style.opacity = (0.18 + lv * 0.75).toFixed(3);
+  };
+  const onBeat = () => {
+    if (still) return;
+    const r = rings.current[ringN.current++ % rings.current.length];
+    r?.animate([{ transform: "scale(.9)", opacity: 0.7 }, { transform: "scale(1.5)", opacity: 0 }], { duration: 900, easing: "cubic-bezier(.22,1,.36,1)" });
+  };
+  const [ca, cb] = MOOD_COLORS[mood] ?? MOOD_COLORS.neutral;
   return (
-    <div ref={host} className="orb-gl">
-      <Canvas camera={{ position: [0, 0, 4], fov: 36 }} dpr={[1, 1.75]} frameloop={visible ? "always" : "never"}
+    <div ref={host} className="orb-gl" style={{ "--orb-a": ca, "--orb-b": cb } as React.CSSProperties}>
+      <span ref={halo} className="orb-halo" aria-hidden />
+      {[0, 1, 2].map((i) => <span key={i} ref={(el) => { if (el) rings.current[i] = el; }} className="orb-beat" aria-hidden />)}
+      <Canvas camera={{ position: [0, 0, 5.4], fov: 36 }} dpr={[1, 1.75]} frameloop={visible ? "always" : "never"}
         gl={{ antialias: true, alpha: true, powerPreference: "low-power" }} fallback={<div className="orb-css" />}>
-        <Blob phase={phase} mood={mood} level={level} still={still} />
+        <Blob phase={phase} mood={mood} bands={bands} still={still} onLevel={onLevel} onBeat={onBeat} />
       </Canvas>
     </div>
   );

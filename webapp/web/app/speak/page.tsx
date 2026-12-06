@@ -2,11 +2,18 @@
 // อักษรเป็นเสียง (/speak): the signer types, the app speaks it aloud — male or female voice. With the face on (a small camera bubble), the
 // expression of the last few seconds gives the voice its emotion; with it off the voice is neutral. Pure use of the existing services:
 // TTS = tts /v1/speak (same model, same settings as every other screen), face = sign-api /v1/face. Nothing else on the site changes.
+// Advanced settings (opt-in): the local sampler's steps (NFE, default 12 = the request is unchanged) or the OpenAI realtime voice.
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useRef, useState } from "react";
 import AppShell from "@/components/AppShell";
-import { FACE_ICON, FACE_TH, speak, warmVoice, type Voice } from "@/lib/api";
-import { playBytes, playbackLevel, stopPlayback, unlockPlayer } from "@/lib/ttsPlayer";
+import { FACE_ICON, FACE_TH, warmVoice, type Voice } from "@/lib/api";
+import { playBytes, playbackBands, stopPlayback, unlockPlayer } from "@/lib/ttsPlayer";
+import { DEFAULTS, NFE_DEFAULT, loadSettings, openaiStatus, saveSettings, soundKey, speakNow, voiceName, type EngineKind, type Request,
+  type SpeakSettings } from "@/lib/speakEngine";
+import AdvancedSheet from "@/components/speak/AdvancedSheet";
+import VoiceGlyph from "@/components/speak/VoiceGlyph";
+import VoicePrint from "@/components/speak/VoicePrint";
+import { MOOD_COLORS } from "@/lib/moodColors";
 import { NEUTRAL, useFaceMood, type VoiceMood } from "@/lib/useFaceMood";
 import { getDetector } from "@/lib/detector";
 import type { OrbPhase } from "@/components/speak/VoiceOrb";
@@ -15,7 +22,7 @@ import "./speak.css";
 const VoiceOrb = dynamic(() => import("@/components/speak/VoiceOrb"), { ssr: false, loading: () => <div className="orb-gl"><div className="orb-css" /></div> });
 
 const MAX = 400;                                   // the tts service's limit per request
-type Said = { id: number; text: string; voice: Voice; emotion: string; intensity: number; at: number };
+type Said = { id: number; text: string; voice: Voice; emotion: string; intensity: number; at: number; engine?: EngineKind; nfe?: number; oaVoice?: string };
 const HKEY = "thaislm.speak.history", VKEY = "thaislm.speak.voice";
 const load = <T,>(k: string, d: T): T => { try { const s = localStorage.getItem(k); return s ? (JSON.parse(s) as T) : d; } catch { return d; } };
 const save = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* storage blocked */ } };
@@ -30,7 +37,12 @@ function swapParticle(text: string, v: Voice) {
 const PHRASES = ["สวัสดี", "ขอบคุณ", "ขอโทษ", "{I}หูหนวก ใช้ภาษามือ", "ช่วยเขียนให้อ่านได้ไหม", "รอสักครู่นะ", "ห้องน้ำอยู่ที่ไหน", "ราคาเท่าไหร่", "ไม่เป็นไร"];
 const withP = (p: string, v: Voice) => { const s = p.replace("{I}", v === "male" ? "ผม" : "ฉัน"); return s + particle(s, v); };
 
-const keyOf = (s: Pick<Said, "text" | "voice" | "emotion" | "intensity">) => `${s.voice}|${s.emotion}|${s.intensity}|${s.text}`;
+/** a history row as a request (rows saved before the advanced settings existed = the local voice at its default steps) */
+const reqOf = (s: Omit<Said, "id" | "at">): Request => ({ text: s.text, voice: s.voice, emotion: s.emotion, intensity: s.intensity,
+  engine: s.engine ?? "local", nfe: s.nfe ?? NFE_DEFAULT, oaVoice: s.oaVoice ?? "" });
+const keyOf = (s: Omit<Said, "id" | "at">) => soundKey(reqOf(s));
+const engineLabel = (s: Omit<Said, "id" | "at">) => (s.engine === "openai" ? `OpenAI · ${voiceName(s.oaVoice ?? "")}`
+  : `${s.voice === "male" ? "ชาย" : "หญิง"}${(s.nfe ?? NFE_DEFAULT) !== NFE_DEFAULT ? ` · NFE ${s.nfe}` : ""}`);
 const moodLabel = (e: string) => `${FACE_ICON[e] ?? ""} ${e === "neutral" ? "ปกติ" : FACE_TH[e] ?? e}`;
 
 export default function SpeakPage() {
@@ -43,6 +55,11 @@ export default function SpeakPage() {
   const [ready, setReady] = useState<"ready" | "starting" | "down">("starting");
   const [said, setSaid] = useState<Said[]>([]);
   const [used, setUsed] = useState<VoiceMood | null>(null);        // the mood the last sentence was spoken with
+  const [cfg, setCfg] = useState<SpeakSettings>(DEFAULTS);
+  const [adv, setAdv] = useState(false);
+  const [oaOk, setOaOk] = useState<boolean | null>(null);
+  // OpenAI chosen but the server has no key → speak with the local voice (said in the badge) instead of failing every sentence
+  const engine: EngineKind = cfg.engine === "openai" && oaOk !== false ? "openai" : "local";
   const face = useFaceMood(faceOn);
   const audio = useRef(new Map<string, ArrayBuffer>());
   const seq = useRef(0);
@@ -52,6 +69,8 @@ export default function SpeakPage() {
   useEffect(() => {
     setVoice(load<Voice>(VKEY, "male") === "female" ? "female" : "male");
     setSaid(load<Said[]>(HKEY, []).slice(0, 12));
+    setCfg(loadSettings());
+    void openaiStatus().then(setOaOk);
     // is the voice up? (docker compose opens the site before the tts container is ready) — ask again until it answers
     let stop = false, timer = 0;
     const probe = () => fetch("/tts/v1/health").then((r) => {
@@ -72,15 +91,13 @@ export default function SpeakPage() {
     unlockPlayer();                                       // inside the click / key press: playback is allowed later
     setError(""); setPlaying(row); setPhase("busy");
     try {
-      const k = keyOf(item);
-      let bytes = audio.current.get(k);
-      if (!bytes) {
-        bytes = await speak(item.text, item.voice, item.emotion === "neutral" ? null : item.emotion, item.emotion === "neutral" ? null : item.intensity);
-        audio.current.set(k, bytes);
-        if (audio.current.size > 24) audio.current.delete(audio.current.keys().next().value as string);
-      }
-      setReady("ready");
-      await playBytes(bytes, () => setPhase("speaking"));
+      const k = keyOf(item), have = audio.current.get(k);
+      if (have) { await playBytes(have, () => setPhase("speaking")); return true; }
+      const wav = await speakNow(reqOf(item), () => setPhase("speaking"));
+      if (item.engine !== "openai") setReady("ready");
+      if (!wav) return false;                               // stopped while it was still arriving
+      audio.current.set(k, wav);
+      if (audio.current.size > 24) audio.current.delete(audio.current.keys().next().value as string);
       return true;
     } catch (e) {
       setError((e as Error).message || "สร้างเสียงไม่สำเร็จ");
@@ -93,7 +110,8 @@ export default function SpeakPage() {
     if (!t || phase !== "idle") return;
     const m = faceOn ? face.snapshot() : NEUTRAL;
     setUsed(m);
-    const item = { text: t, voice, emotion: m.emotion, intensity: m.intensity };
+    const item = { text: t, voice, emotion: m.emotion, intensity: m.intensity, engine,
+      ...(engine === "openai" ? { oaVoice: cfg.oa[voice] } : { nfe: cfg.nfe }) };
     if (await run(item, null)) {
       setText((cur) => (cur.trim() === t ? "" : cur));          // ready for the next sentence; the history keeps it (✎ brings it back)
       setSaid((h) => {
@@ -102,14 +120,16 @@ export default function SpeakPage() {
         return next;
       });
     }
-  }, [face, faceOn, phase, run, text, voice]);
+  }, [cfg, engine, face, faceOn, phase, run, text, voice]);
+  const setSettings = (s: SpeakSettings) => { setCfg(s); saveSettings(s); };
+  const closeAdv = useCallback(() => setAdv(false), []);
 
   const stop = () => { stopPlayback(); setPhase("idle"); setPlaying(null); };
   const onKey = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); void say(); }
     else if (e.key === "Escape" && phase !== "idle") stop();
   };
-  const onFocus = () => { if (Date.now() - warmAt.current > 20000) { warmAt.current = Date.now(); warmVoice(); } };
+  const onFocus = () => { if (engine === "local" && Date.now() - warmAt.current > 20000) { warmAt.current = Date.now(); warmVoice(); } };
   const insert = (p: string) => {
     const s = withP(p, voice);
     setText((t) => (t.trim() ? `${t.trimEnd()} ${s}` : s).slice(0, MAX));
@@ -138,17 +158,22 @@ export default function SpeakPage() {
     <AppShell>
       <div className="title-row spk-title rise">
         <div><div className="hello">พิมพ์แล้วให้เครื่องพูดแทนคุณ</div><h1>อักษรเป็นเสียง</h1></div>
-        <span className={`spk-ready ${ready}`} role="status">{ready === "ready" ? "เสียงพร้อม" : ready === "starting" ? "กำลังเตรียมเสียง…" : "เชื่อมต่อเสียงไม่ได้"}</span>
+        {cfg.engine === "openai" && oaOk === false
+          ? <span className="spk-ready down" role="status">OpenAI ยังไม่ได้ตั้งค่า · ใช้ Local แทน</span>
+          : engine === "openai"
+          ? <span className={`spk-ready ${oaOk ? "ready" : "starting"}`} role="status">{oaOk ? "OpenAI พร้อม" : "กำลังตรวจ OpenAI…"}</span>
+          : <span className={`spk-ready ${ready}`} role="status">{ready === "ready" ? "เสียงพร้อม" : ready === "starting" ? "กำลังเตรียมเสียง…" : "เชื่อมต่อเสียงไม่ได้"}</span>}
       </div>
 
       <div className="spk-grid">
         {/* the voice: orb + face bubble + how it sounds */}
-        <section className="spk-stage rise d1" aria-label="เสียงพูด">
+        <section className={`spk-stage rise d1 is-${phase}`} aria-label="เสียงพูด"
+          style={{ "--spk-a": (MOOD_COLORS[orbMood] ?? MOOD_COLORS.neutral)[0], "--spk-b": (MOOD_COLORS[orbMood] ?? MOOD_COLORS.neutral)[1] } as React.CSSProperties}>
+          <VoicePrint phase={phase} mood={orbMood} />
           <div className={`orb-wrap ${phase}`}>
-            <span className="orb-ring r1" aria-hidden /><span className="orb-ring r2" aria-hidden />
             <button className="orb-btn" onClick={busy ? stop : () => void say()} disabled={!busy && !text.trim()}
               aria-label={busy ? "หยุดพูด" : "พูดข้อความ"} title={busy ? "หยุด (Esc)" : "พูด (Enter)"}>
-              <VoiceOrb phase={phase} mood={orbMood} level={playbackLevel} />
+              <VoiceOrb phase={phase} mood={orbMood} bands={playbackBands} />
             </button>
 
             <div className={`pebble ${faceOn ? "on" : ""} ${face.status === "on" && face.seen ? "seen" : ""} mood-${live.emotion}`}>
@@ -164,11 +189,22 @@ export default function SpeakPage() {
               : faceLive ? <>เสียงจะออกมาแบบ <b>{moodLabel(live.emotion)}</b></> : <>เสียงปกติ{!faceOn && <span className="muted"> · เปิดสีหน้าเพื่อใส่อารมณ์</span>}</>}
           </p>
 
+          <button className="adv-open" onClick={() => setAdv(true)} aria-haspopup="dialog" title="ตั้งค่าเสียงขั้นสูง" aria-label="ตั้งค่าเสียงขั้นสูง">
+            {engine === "openai" ? <VoiceGlyph id={cfg.oa[voice]} size={26} />
+              : <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden>
+                <path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0" /><circle cx="16" cy="6" r="2" /><circle cx="10" cy="12" r="2" /><circle cx="18" cy="18" r="2" /></svg>}
+            <span>{engine === "openai" ? `OpenAI · ${voiceName(cfg.oa[voice])}` : `Local V4 · NFE ${cfg.nfe}`}</span>
+          </button>
+
           <div className="stage-ctrl">
-            <div className="voice-seg" role="radiogroup" aria-label="เสียง">
+            <div className="voice-seg" role="radiogroup" aria-label="เสียง" data-v={voice}>
               {(["male", "female"] as const).map((v) => (
                 <button key={v} role="radio" aria-checked={voice === v} className={voice === v ? "on" : ""} onClick={() => chooseVoice(v)} disabled={busy}>
-                  {v === "male" ? "เสียงชาย" : "เสียงหญิง"}
+                  {/* the voice's pitch as a wave: long, low swells for the male voice, quicker higher ones for the female voice */}
+                  <svg className="seg-wave" viewBox="0 0 48 16" aria-hidden><path d={v === "male"
+                    ? "M-24 8q6-6 12 0t12 0 12 0 12 0 12 0 12 0 12 0" : "M-24 8q3-6 6 0t6 0 6 0 6 0 6 0 6 0 6 0 6 0 6 0 6 0 6 0 6 0 6 0 6 0"} /></svg>
+                  <span className="seg-txt">{v === "male" ? "เสียงชาย" : "เสียงหญิง"}
+                    {engine === "openai" && <small>{voiceName(cfg.oa[v])}</small>}</span>
                 </button>
               ))}
             </div>
@@ -197,7 +233,7 @@ export default function SpeakPage() {
               : <button className="btn spk-go" onClick={() => void say()} disabled={!text.trim() || busy}>
                   <img src="/ui/nav-speak.svg" width={22} height={22} alt="" aria-hidden />พูด</button>}
           </div>
-          {error && <p className="spk-error" role="alert">{error}{ready !== "ready" && " — ระบบเสียงอาจยังเริ่มไม่เสร็จ ลองอีกครั้งในไม่กี่วินาที"}</p>}
+          {error && <p className="spk-error" role="alert">{error}{engine === "local" && ready !== "ready" && " — ระบบเสียงอาจยังเริ่มไม่เสร็จ ลองอีกครั้งในไม่กี่วินาที"}</p>}
         </section>
 
         {/* spoken before: tap to say it again */}
@@ -210,7 +246,7 @@ export default function SpeakPage() {
                   <button className="say-again" onClick={() => (playing === s.id ? stop() : void run(s, s.id))} disabled={busy && playing !== s.id}
                     aria-label={playing === s.id ? "หยุด" : `พูดซ้ำ: ${s.text}`}>
                     <span className="t">{s.text}</span>
-                    <span className="meta">{s.voice === "male" ? "ชาย" : "หญิง"} · {moodLabel(s.emotion)}</span>
+                    <span className="meta">{engineLabel(s)} · {moodLabel(s.emotion)}</span>
                   </button>
                   <div className="row-act">
                     <button onClick={() => { setText(s.text); box.current?.focus(); }} aria-label="แก้ข้อความนี้" title="แก้ข้อความนี้">
@@ -228,6 +264,7 @@ export default function SpeakPage() {
           )}
         </section>
       </div>
+      <AdvancedSheet open={adv} onClose={closeAdv} s={cfg} set={setSettings} gender={voice} setGender={chooseVoice} oaOk={oaOk} busy={busy} />
     </AppShell>
   );
 }

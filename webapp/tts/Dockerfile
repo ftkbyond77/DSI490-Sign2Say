@@ -21,7 +21,7 @@ RUN python -c "from vocos import Vocos; Vocos.from_pretrained('charactr/vocos-me
 # latency opt3: a C compiler for Triton (torch.compile of the DiT, app.py SPEECH_COMPILE) — its own layer after the large ones, so they stay cached
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev && rm -rf /var/lib/apt/lists/*
 COPY modules/__init__.py modules/tts.py modules/utils.py modules/model_sync.py /app/modules/
-COPY webapp/tts/app.py webapp/tts/text_emotion.py /app/
+COPY webapp/tts/app.py webapp/tts/text_emotion.py webapp/tts/openai_voice.py /app/
 # emotion voice mix (TTS-Lab/emo_ref): per-emotion method + 16 reference clips from THAI-SER (CC BY-SA 4.0, airesearch/thai-ser); SPEECH_MIX=0 turns it off
 # (.dockerignore lets only those files through; the folder is copied as a whole so a fresh clone without the local-only clips still builds)
 COPY TTS-Lab/emo_ref /app/mix
