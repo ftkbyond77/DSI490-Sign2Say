@@ -11,6 +11,7 @@
 // start / end, unlike every camera request.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ExpressionModel } from "@/lib/expression";
+import { friendlyError } from "@/lib/errors";
 import { drawV2, EmotionMeter, handsRaised, handsUp, handsUpReal, Normalizer, parts, type Emotion, type LmFrame } from "@/lib/holistic";
 import { createDetector, getDetector, preloadDetector, replaceDetector, type Detector } from "@/lib/detector";
 import { info, speak, translateFramesStream, translateVideoOnServerStream, vocabList, warmVoice, type Progress, type TranslateResult } from "@/lib/api";
@@ -299,7 +300,7 @@ export function useVideoEngine(settings: SignSettings) {
       const wait = performance.now() - timeRef.current.ended;
       setPhase("done");
       await handle(r, { offset_s: frames[0].t / 1000, wait_ms: Math.round(wait), extract_ms: Math.round(timeRef.current.ended - timeRef.current.start), frames_n: frames.length, early: same });
-    } catch (e) { if (gen === genRef.current) { setPhase("error"); setError(`ประมวลผลไม่สำเร็จ: ${(e as Error).message}`); } }
+    } catch (e) { if (gen === genRef.current) { setPhase("error"); setError(`ประมวลผลไม่สำเร็จ: ${friendlyError(e)}`); } }
     finally { setTimeout(() => setProgress(null), 600); }
   }, [request, handle, dropSpec]);
 
@@ -367,7 +368,7 @@ export function useVideoEngine(settings: SignSettings) {
       if (gen !== genRef.current) return;
       setProgress({ stage: "done", p: 1 }); setPhase("done");
       await handle(r, { offset_s: 0, wait_ms: Math.round(performance.now() - t0), server: true });
-    } catch (e) { setPhase("error"); setError(`ประมวลผลวิดีโอไม่สำเร็จ: ${(e as Error).message}`); }
+    } catch (e) { setPhase("error"); setError(`ประมวลผลวิดีโอไม่สำเร็จ: ${friendlyError(e)}`); }
     finally { setTimeout(() => setProgress(null), 600); }
   }, [handle]);
 

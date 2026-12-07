@@ -8,3 +8,6 @@ next-env.d.ts
 # files `next dev` writes for coding agents (not part of the app)
 AGENTS.md
 CLAUDE.md
+# Playwright smoke test output
+playwright-report/
+test-results/

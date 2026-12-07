@@ -1,6 +1,6 @@
-# ThaiSLM — Thai Sign Language ↔ Thai text & speech
+# Sign2Say — Thai Sign Language ↔ Thai text & speech
 
-ThaiSLM translates in both directions in one web app:
+Sign2Say (code name ThaiSLM) translates in both directions in one web app:
 
 * **Sign → text → speech:** the browser camera tracks the body, hands and face (MediaPipe). The server spots each sign, writes a Thai
   sentence and speaks it in a male or female voice, with the emotion read from the signer's face.

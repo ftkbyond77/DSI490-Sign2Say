@@ -34,7 +34,7 @@ if (_root / "modules").is_dir() and str(_root) not in sys.path:      # running f
     sys.path.insert(0, str(_root))
 
 from fastapi import FastAPI, HTTPException
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from modules.model_sync import local_copy
@@ -248,8 +248,23 @@ def _profile(voice: str) -> str:
     return _profile_of(e, voice) if e is not None else voice
 
 
+class _Steps:
+    """/speak advanced setting: this request's ODE steps (NFE) instead of the model default, restored afterwards. None = untouched (the default
+    path is byte-for-byte the old one). Used inside _LOCK, so no other request sees the change."""
+    def __init__(self, e, nfe):
+        self.e, self.nfe, self.old = e, nfe, None
+
+    def __enter__(self):
+        if self.nfe:
+            self.old, self.e.nfe = self.e.nfe, self.nfe
+
+    def __exit__(self, *a):
+        if self.old is not None:
+            self.e.nfe = self.old
+
+
 @lru_cache(maxsize=512)
-def _cached(pieces: tuple, profile: str, speed: float, gap_s: float) -> tuple[bytes, str]:
+def _cached(pieces: tuple, profile: str, speed: float, gap_s: float, nfe: int | None = None) -> tuple[bytes, str]:
     """Greetings and short daily sentences repeat a lot. pieces = ((text, emotion, intensity), …). Returns (wav, engine name)."""
     e = engine()
     if e is not None:
@@ -257,7 +272,7 @@ def _cached(pieces: tuple, profile: str, speed: float, gap_s: float) -> tuple[by
             m = _E.get("mix")
             if m is not None and profile in m.pol["voices"]:       # per-emotion method (TTS-Lab/emo_ref/policy.json); neutral pieces use the same speaker
                 import numpy as np
-                with _LOCK:
+                with _LOCK, _Steps(e, nfe):
                     parts = []
                     for t, emo, inten in pieces:
                         _t0 = time.time()
@@ -266,7 +281,7 @@ def _cached(pieces: tuple, profile: str, speed: float, gap_s: float) -> tuple[by
                                  m.last.get("method"), m.last.get("tries"), m.last.get("problem"), len(t))
                         parts += [y, np.zeros(int(0.12 * sr), np.float32)]
                 return wav_bytes(np.concatenate(parts[:-1]), sr), "thonburian-v4-mix"
-            with _LOCK:
+            with _LOCK, _Steps(e, nfe):
                 if getattr(e, "tags", None) and (len(pieces) > 1 or pieces[0][1] != "neutral"):
                     y, sr = e.say(list(pieces), voice=profile, speed=speed, gap_s=gap_s)
                 else:                                               # neutral text (or a v3 folder: no emotion tags) → one string
@@ -299,6 +314,7 @@ class SpeakRequest(BaseModel):
     intensity: float = Field(0.5, ge=0.0, le=1.5)
     speed: float = Field(1.0, ge=0.6, le=1.5)
     gap_s: float = Field(0.8, ge=0.2, le=2.0)
+    nfe: int | None = Field(None, ge=4, le=32)  # /speak advanced setting: ODE steps for this request; none = the model default (12)
 
 
 def _mms():
@@ -431,5 +447,66 @@ def speak(req: SpeakRequest):
         raise HTTPException(400, "nothing to say")                    # empty, or only gaps
     if sum(len(p[0]) for p in pieces) > 400:
         raise HTTPException(413, "text too long")
-    wav, used = _cached(pieces, _profile(req.voice), round(req.speed, 2), round(req.gap_s, 2))
+    wav, used = _cached(pieces, _profile(req.voice), round(req.speed, 2), round(req.gap_s, 2), *((req.nfe,) if req.nfe else ()))
     return Response(wav, media_type="audio/wav", headers={"X-Engine": used, "X-Emotion": ",".join(p[1] for p in pieces)})
+
+
+# ---- /speak advanced setting: the OpenAI voice (openai_voice.py). Independent of the local voice: no _READY wait, no GPU lock.
+class OpenAISpeak(BaseModel):
+    text: str
+    voice: str = "marin"
+    emotion: str | None = None
+    intensity: float = Field(0.5, ge=0.0, le=1.5)
+
+
+_OA_CACHE: dict[tuple, bytes] = {}                                   # finished sentences (PCM), so a replay costs no API call
+
+
+@app.get("/v1/openai/status")
+def openai_status():
+    import openai_voice as ov
+    return dict(ok=bool(ov.key()), model=ov.MODEL, voices=ov.VOICES)
+
+
+@app.post("/v1/speak/openai/stream")
+def speak_openai_stream(req: OpenAISpeak):
+    """Raw PCM16 mono 24 kHz, streamed as the model speaks (first sound ~1.8 s instead of ~4.5 s for the whole sentence)."""
+    import openai_voice as ov
+    if not ov.key():
+        raise HTTPException(503, "OPENAI_API_KEY is not set")
+    if req.voice not in ov.ALL_VOICES:
+        raise HTTPException(400, f"unknown voice {req.voice!r}")
+    text = req.text.strip()
+    if not text:
+        raise HTTPException(400, "nothing to say")
+    if len(text) > 400:
+        raise HTTPException(413, "text too long")
+    emo = (req.emotion or "neutral").lower()
+    if emo not in EMOTIONS:
+        raise HTTPException(400, f"unknown emotion {req.emotion!r}")
+    k = (text, req.voice, emo, round(req.intensity, 2))
+    headers = {"X-Sample-Rate": str(ov.SR), "X-Engine": ov.MODEL, "X-Emotion": emo, "X-Accel-Buffering": "no", "Cache-Control": "no-store"}
+    if k in _OA_CACHE:
+        return Response(_OA_CACHE[k], media_type="application/octet-stream", headers=headers)
+    try:
+        chunks = ov.stream(text, req.voice, emo, req.intensity)
+        first = next(chunks)                                          # fail before the 200 is sent (key, quota, network)
+    except Exception as e:  # noqa: BLE001
+        log.warning("openai voice failed: %s", e)
+        raise HTTPException(502, f"OpenAI: {e}")
+
+    def body():
+        got = bytearray(first)
+        yield first
+        try:
+            for c in chunks:
+                got += c
+                yield c
+        except Exception as e:  # noqa: BLE001  (mid-sentence failure: the browser keeps what it got)
+            log.warning("openai voice stream broke: %s", e)
+            return
+        if len(_OA_CACHE) >= 128:
+            _OA_CACHE.pop(next(iter(_OA_CACHE)))
+        _OA_CACHE[k] = bytes(got)
+
+    return StreamingResponse(body(), media_type="application/octet-stream", headers=headers)

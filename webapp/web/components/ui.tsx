@@ -41,6 +41,17 @@ export function Sentence({ text }: { text: string }) {
   return <>{parts.map((p, i) => (i % 2 ? <span key={i} className="q">{p}</span> : p))}</>;
 }
 
+/** A Thai error line with an optional “ลองใหม่” button (the action that failed, run again). */
+export function ErrorNote({ msg, onRetry, prefix = "" }: { msg: string; onRetry?: () => void; prefix?: string }) {
+  if (!msg) return null;
+  return (
+    <div className="err-row">
+      <p className="err" role="alert">{prefix}{msg}</p>
+      {onRetry && <button type="button" className="btn sm secondary" onClick={onRetry}>ลองใหม่</button>}
+    </div>
+  );
+}
+
 export function SpeakerIcon() {
   return <Ic n="speaker-teal" s={20} />;
 }

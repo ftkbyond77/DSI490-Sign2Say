@@ -36,6 +36,8 @@ logs/
 *.webm
 *.wav
 *.mp3
+# /speak voice demos (one short sentence per voice, ~20 KB each): played instead of calling the API
+!webapp/web/public/voices/**/*.mp3
 *.vtt
 *.zip
 

@@ -7,6 +7,7 @@ import SettingsSheet from "@/components/SettingsSheet";
 import VoiceToggle from "@/components/VoiceToggle";
 import { CamToggle, CameraFeed, Dot, statusOf } from "@/components/sign/CameraView";
 import Words, { shownText } from "@/components/sign/Words";
+import { friendlyError } from "@/lib/errors";
 import AppShell from "@/components/AppShell";
 import { Ic, Sentence, Typing } from "@/components/ui";
 import type { TranslateResult } from "@/lib/api";
@@ -42,7 +43,7 @@ export default function ChatPage() {
       setMsgs((m) => [...m, { id, at: now(), kind: "speech", text: t, via, t2s: r }]);
       setDraft("");
       a.show(r, true); setPlayingId(id);
-    } catch (x) { setErr(`แปลเป็นภาษามือไม่สำเร็จ: ${(x as Error).message}`); }
+    } catch (x) { setErr(`แปลเป็นภาษามือไม่สำเร็จ: ${friendlyError(x)}`); }
     finally { setBusy(false); }
   };
   const mic = useAsr((r) => { if (r.text.trim() && r.reliable) send(r.text, "voice"); else { setDraft(r.text); setErr(r.text ? "ระบบไม่แน่ใจข้อความที่ได้ยิน — ตรวจแล้วกดส่ง" : "ไม่ได้ยินเสียงพูด"); } });

@@ -6,6 +6,8 @@ services:
     build: !reset null
     volumes: !reset []
     deploy: !reset {}
+    healthcheck:                    # a plain TCP relay (no curl inside): the native voice's own health is checked by the launcher
+      disable: true
     command: tcp-listen:8001,fork,reuseaddr tcp:host.docker.internal:8001
     extra_hosts:
       - "host.docker.internal:host-gateway"   # Linux Docker Engine has no host.docker.internal by itself (Docker Desktop: harmless)

@@ -6,6 +6,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import AppShell from "@/components/AppShell";
 import WordSignPopup from "@/components/vocab/WordSignPopup";
 import { vocabList } from "@/lib/api";
+import { friendlyError } from "@/lib/errors";
+import { ErrorNote } from "@/components/ui";
 
 const KEEP_WARM_MS = 90_000;   // after closing, keep the 3D character loaded this long so the next word opens instantly
 
@@ -17,7 +19,12 @@ export default function Vocab() {
   const [mounted, setMounted] = useState(false);
   const warm = useRef(0);
   const lastChip = useRef<HTMLElement | null>(null);
-  useEffect(() => { vocabList().then((v) => setWords(v.filter((w) => !/^[A-Z]$/.test(w)))).catch(() => setWords([])); }, []);
+  const [loadErr, setLoadErr] = useState("");
+  const load = useCallback(() => {
+    setLoadErr(""); setWords(null);
+    vocabList().then((v) => setWords(v.filter((w) => !/^[A-Z]$/.test(w)))).catch((e) => { setWords([]); setLoadErr(friendlyError(e)); });
+  }, []);
+  useEffect(() => { load(); }, [load]);
   const shown = useMemo(() => (words ?? []).filter((w) => !q.trim() || w.includes(q.trim())).sort((a, b) => a.localeCompare(b, "th")), [words, q]);
   const list = shown.slice(0, 600);
 
@@ -48,7 +55,7 @@ export default function Vocab() {
       <section className="panel">
         <input className="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="ค้นหาคำ…" aria-label="ค้นหาคำ" />
         <p className="muted">{words === null ? "กำลังโหลด…" : `${shown.length} จาก ${words.length} คำ · แตะคำเพื่อดูอวาตาร์ทำท่า`} · สะกดนิ้วได้ทั้ง A–Z และ ก–ฮ</p>
-        {words && words.length === 0 && <div className="empty-state">โหลดคลังคำไม่ได้ — ตรวจว่า sign-api ทำงานอยู่</div>}
+        {words && words.length === 0 && (loadErr ? <ErrorNote prefix="โหลดคลังคำไม่ได้: " msg={loadErr} onRetry={load} /> : <div className="empty-state">ไม่มีคำในคลัง</div>)}
         <div className="word-grid">
           {list.map((w) => (
             <Link key={w} href={`/text?q=${encodeURIComponent(w)}`} data-w={w} className={open === w ? "on" : undefined} aria-haspopup="dialog"

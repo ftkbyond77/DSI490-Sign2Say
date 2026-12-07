@@ -1,8 +1,15 @@
-# ThaiSLM web demo — sign → Thai text → speech, in the browser
+# Sign2Say web — Thai Sign Language ⇄ Thai text & speech, in the browser
+
+Sign2Say is the product name of this research prototype (the repository, Docker project, Python packages and browser storage keys
+keep the internal code name `thaislm` / `ThaiSLM` — renaming the `thaislm.*` localStorage keys would erase people's “ท่าของฉัน”).
 
 ```bash
 ./start.sh          # every system (Windows: in Git Bash or WSL), from the repository root; then open http://localhost:8080
 ```
+
+Current models: forward (sign → text) **model-v12** (`models/model-v12`; rollback `THAISLM_MODELS_DIR=./models/model-v10`),
+face emotion `models/face-model` + face branch `models/face-model-ravhead-v1`, speech **v4** (`models/Speech-model-v4-TTS`),
+reverse (text → sign) the recorded-sign library in `reverse_text2sign/models`.
 
 ## Any machine: auto-detect
 
@@ -12,44 +19,67 @@ containers really get — Docker Desktop's VM on macOS / Windows; no Python need
 
 | detected | result |
 |---|---|
-| `docker run --gpus all` works, x86-64 (Windows + WSL 2, Linux + nvidia-container-toolkit) | tts = CUDA image + 1 reserved GPU (speech v4 on the GPU) — the old default, config identical |
-| no NVIDIA GPU (any Mac, Intel / AMD laptops, CPU servers), or ARM (Apple Silicon, Windows on ARM, Graviton) | tts = `webapp/tts/Dockerfile.cpu`: native on amd64 + arm64, the same MMS voice the GPU image falls back to without a GPU |
-| CPUs (incl. a `--cpus` / cgroup quota) | `FACE_THREADS` (max 2), reverse-speech threads (max 4) scale down on small machines, never above the old values |
-| memory | sign-api workers / ONNX threads already size themselves inside the container (`SIGN_WORKERS`, `ORT_THREADS` auto); the launcher warns when Docker's memory is too small and says where to raise it |
+| `docker run --gpus all` works, x86-64 (Windows + WSL 2, Linux + nvidia-container-toolkit) | tts = CUDA image + 1 reserved GPU (speech v4 on the GPU) |
+| no NVIDIA GPU (any Mac, Intel / AMD laptops, CPU servers), or ARM (Apple Silicon, Windows on ARM, Graviton) | tts = `webapp/tts/Dockerfile.cpu`: native on amd64 + arm64, the MMS voice |
+| CPUs (incl. a `--cpus` / cgroup quota) | `FACE_THREADS` (max 2), reverse-speech threads (max 4) scale down on small machines |
+| memory | sign-api workers / ONNX threads size themselves inside the container (`SIGN_WORKERS`, `ORT_THREADS` auto); the launcher warns when Docker's memory is too small |
 | disk, Git LFS pointers | warnings before a build that would fail / models that cannot load |
 
 Options: `-d` and any `docker compose up` option · `--detect` (write the override only) · `--lan` (+ `docker-compose-override/lan-https.yml`) ·
-`--native-tts` (tts runs natively, e.g. the v4 voice on the Mac CPU via `TTS-Lab/run_tts_native.sh`, ~20 s per new sentence) · `THAISLM_GPU=0|1` forces the GPU decision.
+`--native-tts` (tts runs natively, `TTS-Lab/run_tts_native.sh`) · `THAISLM_GPU=0|1` forces the GPU decision.
 Your own values (shell / `.env`) always win over the detected ones. Delete `docker-compose.override.yml` for the portable defaults; by hand:
 `docker compose -f docker-compose.yml -f docker-compose-override/gpu.yml up --build` (NVIDIA) or `… -f docker-compose-override/cpu.yml …` (force CPU).
 
-## v8: one site for both directions (Figma “ThaiSLM v2”)
+## Configuration (`.env`)
 
-The sign → text app and the reverse part's text → sign page (before: a separate site on :8081) are one Next.js app now, on
-http://localhost:8080:
+Copy [`../.env.example`](../.env.example) to `.env` in the repository root (Compose reads it by itself). Every variable is optional:
+empty = the default in the table. Never commit `.env` (it is git-ignored).
 
-| path | screen (Figma) | what it does |
+| variable | default | what it does |
 |---|---|---|
-| `/` | v2-D หน้าแรก | choose the direction (3 steps each) or the two-person room; วิธีใช้ |
-| `/sign` | v2-C แอปเมนูข้าง | camera: โหมดสด / บันทึกเอง · latest + previous result (words, speech, face class) · tap a [?] word to teach it · ตั้งค่า (all the options below) |
-| `/video` | แปลวิดีโอ | a video file: it plays with the landmark overlay while the same extractor as the camera reads it (≥ 15 frames per second of video; slower playback on a slow machine), then words + speech + face class; tap a word's stretch to replay it. Engine `lib/useVideoEngine.ts`; server extraction as the fallback for codecs the browser cannot play |
-| `/sign/live` | v2-B กล้องเต็มจอ | live mode full screen, big caption, history, reply box → the avatar answers in a picture-in-picture |
-| `/text` | v2-E ข้อความ → ภาษามือ | type or speak (Thai / English) → sign order (TSL grammar / Thai order) → 3D avatar with timeline, speed, characters; details: confidence, provenance, editor, .vrma |
-| `/chat` | v2-A ห้องสนทนา | signer on the camera (teal bubbles, spoken) ⇄ the other person types / speaks (coral bubbles, signed by the avatar) |
-| `/my-signs`, `/vocab` | side menu | personal sign memory · the readable vocabulary (tap a word → the avatar signs it) |
-| `/classic` | — | the original v7 studio, every control on one page (debugging) |
+| `OPENAI_API_KEY` | *(empty)* | enables the LLM sentence layer (sign-api) and the opt-in OpenAI voice on `/speak` (tts); empty = rules composer + local voice only |
+| `OPENAI_MODEL` | `gpt-4.1-mini` | model of the sentence layer |
+| `OPENAI_VOICE_MODEL` | `gpt-realtime-2.1-mini` | model of the `/speak` OpenAI voice |
+| `THAISLM_MODELS_DIR` | `./models/model-v12` | forward sign model folder (rollback: `./models/model-v10`) |
+| `FACE_FER_DIR` | `./models/face-model-ravhead-v1` | face-expression branch; an empty / missing folder turns the branch off |
+| `SPEECH_MODEL_DIR` | `./models/Speech-model-v4-TTS` | voice model (rollback: `./models/Speech-model-v3-TTS`) |
+| `THAISLM_SAVE_REQUESTS` | `/app/requests` | each utterance's landmarks + result saved to `cache/live_requests/` (no video); set it empty to turn off |
+| `TTS_DEFER` | `1` | 1 = the result returns without waiting for the voice (the web fetches it); 0 = audio inside the result |
+| `SIGN_FRONT` | `go` | sign-api front door: `go` (worker pool) or `python` (single uvicorn, rollback) |
+| `SIGN_WORKERS` · `SIGN_MEM_RESERVE_MB` · `SIGN_WORKER_MEM_MB` | auto | recognition worker count (auto: by CPUs and memory) |
+| `SIGN_WORKER_ARENAS` · `SIGN_WORKER_MAX_RSS_MB` | auto | worker memory bounds / recycling |
+| `ORT_THREADS` | auto | ONNX Runtime threads per worker |
+| `FACE_THREADS` | `2` | CPU threads of the face model |
+| `MODEL_CACHE` | `/cache/models` | verified model copies in a Docker volume (fast start on Windows / macOS); empty = read the mounts directly |
+| `SPEECH_NFE` · `SPEECH_SWAY` · `SPEECH_CFG_UNTIL` · `SPEECH_COMPILE` | model config · `1` | voice sampler; `SPEECH_COMPILE=0` turns off the compiled DiT |
+| `T2S_SPEECH_THREADS` | `4` | reverse-speech (Whisper) CPU threads |
+| `FACE_DEBUG_DIR` | *(empty)* | diagnosis only: save each live face call |
+| `MOBILE_WEB_DIR` | `./flutter/build/web` | the mobile app's web build served at `/m/` |
 
-The gateway routes `/t2s/*` → reverse-api `/api/*` and serves `/avatars/*`; `npm run dev` does the same through `next.config.mjs`
-(`T2S_API`, default `http://localhost:8091`). The avatar code (`lib/t2s/avatar.ts`, `player.ts`) is the reverse part's, unchanged;
-`lib/useSignEngine.ts` is the original studio's camera / live-mode logic as a hook, shared by `/sign`, `/sign/live` and `/chat`.
-UI motion respects `prefers-reduced-motion`.
+Front end in development only (`npm run dev`): `SIGN_API` (`http://localhost:8000`), `TTS_API` (`http://localhost:8001`),
+`T2S_API` (`http://localhost:8091`) — where `next.config.mjs` forwards `/api`, `/tts`, `/t2s`, `/avatars`.
 
-**Models behind the site (main, v9):** `sign-api` reads the forward model `models/model-v9` (Uni-Sign encoder + the Thai landmark
-encoder as a second opinion, isotonic calibration, "enrolled" settings for personal signs) and the face emotion model
-`models/face-model` (fused with the signed words → `face.emotion` / `face.affect`). Speech =
-the `tts` service: `models/Speech-model-v4-TTS` on the GPU (youthful male / female voice, 7 emotions, a pause where a sign is below the threshold; rollback `SPEECH_MODEL_DIR=./models/Speech-model-v3-TTS`), MMS-TTS Thai
-(CPU) as the fallback voice. Another forward model: `THAISLM_MODELS_DIR=./models/archive/Jack-model` (v8.1).
-(optional) put `OPENAI_API_KEY=...` in the root `.env` to let an LLM write the Thai sentence (otherwise a rules composer does it).
+## Screens (one site: http://localhost:8080)
+
+| path | what it does |
+|---|---|
+| `/` | landing: the two directions, how it works |
+| `/sign` | camera: โหมดสด / บันทึกเอง · latest + previous result (words, speech, face class) · tap a [?] word to teach it · ตั้งค่า |
+| `/sign/live` | live mode full screen, big caption, history, reply box → the avatar answers in a picture-in-picture |
+| `/video` | a video file read in the browser with the same extractor as the camera; server extraction as the fallback |
+| `/text` | type or speak (Thai / English) → sign order → 3D avatar with timeline, speed, characters |
+| `/speak` | อักษรเป็นเสียง: text → speech, emotion from your face (optional), OpenAI voice opt-in |
+| `/chat` | signer on the camera ⇄ the other person types / speaks (signed by the avatar) |
+| `/my-signs`, `/vocab` | personal sign memory · the readable vocabulary (tap a word → the avatar signs it) |
+| `/privacy` | what the prototype does with camera / microphone / text — research use only |
+| `/404-example` | preview of the 404 and error screens (`?kind=error`); any unknown URL shows the real 404 |
+| `/classic` | the original v7 studio, every control on one page (debugging) |
+
+**When something fails** the person always sees Thai text and a way forward: `app/not-found.tsx` (404), `app/error.tsx` /
+`app/global-error.tsx` (a crash: “ลองใหม่” + “กลับหน้าแรก”), `app/loading.tsx` (a skeleton while a screen loads); camera /
+microphone problems are explained with the steps to fix them (permission denied, no device, device busy, http on a LAN address,
+in-app browsers on iPhone — `lib/camera.ts`); a back end that is starting (the gateway's 503 `{"detail":"starting"}`) or down
+becomes a Thai message with a retry (`lib/errors.ts`); an “ออฟไลน์” banner follows `navigator.onLine` (`components/NetBanner.tsx`).
 
 ## What you can do
 
@@ -81,7 +111,7 @@ face itself is not covered; the "ตรวจพบ" bar still checks that face,
 the MediaPipe mode and fps; a progress bar shows the real server stages while a sentence is processed. In live mode the utterance is
 sent after 0.5 s of hands-down, so the result is usually ready when the pause ends.
 
-**Live FPS A/B diagnostic (opt-in):** open `http://localhost:8091/?perf=nofx` to skip the separate CPU blendshape pass and browser
+**Live FPS A/B diagnostic (opt-in):** open `http://localhost:8080/sign?perf=nofx` to skip the separate CPU blendshape pass and browser
 expression-model update during live capture. Pose, hand and face-mesh landmark extraction are unchanged; blendshape scores are
 cleared in this mode, so face cues and the live expression display are disabled for the diagnostic utterance. The HUD adds `nofx`,
 and, when request caching is enabled, live API requests record `perf_mode` plus timestamp-derived `client_fps` in
@@ -98,9 +128,9 @@ Every word is shown with its evidence: green = confident, amber `word?` = uncert
 know (nearest learned word).
 
 
-**v7.4 (camera & cards):** the camera opens in its full-sensor mode (native aspect, often 4:3 — the widest and tallest view it has, zoom at minimum) and the stage takes that shape; hands are drawn as their 21 tracked points (the model's input), no boxes; the face box shows the live expression from a trained model (face-api FaceExpressionNet on the MediaPipe face crop, ~7 ms, ≤ 7×/s; blendshape rules only if it cannot load), e.g. “😊 ยิ้ม → มีความสุข”. Result cards have a stable identity, so a word taught on one card stays on that card when new results arrive (before, the ✓ moved to the newest card).
+**Camera & cards (since v7.4):** the camera opens in its full-sensor mode (native aspect, often 4:3 — the widest and tallest view it has, zoom at minimum) and the stage takes that shape; hands are drawn as their 21 tracked points (the model's input), no boxes; the face box shows the live expression from a trained model (face-api FaceExpressionNet on the MediaPipe face crop, ~7 ms, ≤ 7×/s; blendshape rules only if it cannot load), e.g. “😊 ยิ้ม → มีความสุข”. Result cards have a stable identity, so a word taught on one card stays on that card when new results arrive (before, the ✓ moved to the newest card).
 
-**v7.3 (after real webcam tests):** a word is shown, spoken and used in the sentence only when its calibrated P(correct) ≥ 0.8
+**Thresholds & live mode (since v7.3):** a word is shown, spoken and used in the sentence only when its calibrated P(correct) ≥ 0.8
 (`models/spotting.json` "accept_min"; 0.7 on branch pitty — same precision, ~2× more confirmed words); others appear as **[?]** (no guessed word) — click one, pick or type the word you signed,
 and it is remembered for you. Live mode ignores movements shorter than 1.2 s / with < 0.6 s of hands up (scratching, adjusting) and
 uses the body's wrist points too, so a hand that drops out for a moment no longer ends the sentence; hand drop-outs ≤ 0.5 s are
@@ -136,17 +166,28 @@ is not exposed through the gateway by default; run `docker compose exec sign-api
 
 * sign-api is stateless and CPU-only → horizontal scaling behind the gateway (or any load balancer / Cloud Run / k8s HPA); a GPU
   node can serve the same image with `onnxruntime-gpu` and `ORT_DEVICE=cuda`.
-* Inside one container the Go front door runs `SIGN_WORKERS` Python workers (empty = auto: 1 per 6 CPUs and ≈ 3.5 GB RAM each after 4 GB
-  for the rest of the stack — a 7.5 GB laptop gets 1, a 16 GB / 12-thread machine 2). More workers = more people translating at the
-  same time (measured, 3 users: throughput +22 %, p50 3.3 → 2.3 s with 2 workers); a crashed worker is restarted while the others keep serving.
-  Results are bit-identical to the Python-only service (`scripts/latency_opt/go_front_check.py`, `go_front_tensors.py`).
-* Pose extraction runs on the user's device, so server cost per request is small (one encoder pass per utterance + a few windows).
-* Models are a mounted volume: a new bank (new words / signers) is a file swap, no rebuild.
 
-## Development without Docker
+## Operations
+
+* Health: every service has a Docker healthcheck (`docker compose ps` shows `healthy`): gateway `/healthz`, web `/privacy`,
+  sign-api `/health/ready` (≥ 1 warm worker), tts `/health/ready` (voice loaded + warmed), reverse-api `/api/health`, reverse-speech `/health`.
+  The gateway waits only for `web` (healthy), so the site opens in seconds and each feature turns on when its service is ready.
+* Logs: json-file with rotation, at most 3 × 10 MB per container (`x-logging` in `docker-compose.yml`).
+* The web container runs as the unprivileged `node` user with a read-only root file system.
+
+## Development and checks
 
 ```bash
-cd webapp/web && npm install && npm run dev                    # http://localhost:3000 (proxies /api → :8000, /tts → :8001)
+cd webapp/web && npm ci && npm run dev                         # http://localhost:3000 (proxies /api → :8000, /tts → :8001, /t2s → :8091)
 uvicorn app:app --app-dir webapp/api --port 8000               # from the repo root, env THAISLM_MODELS=models
 uvicorn app:app --app-dir webapp/tts --port 8001
+
+npm run typecheck        # tsc --noEmit
+npm run lint             # ESLint (Next core-web-vitals + TypeScript; React Compiler advisories are warnings)
+npm run build            # production build
+npm run test:e2e         # Playwright smoke test on the build: every route opens without a crash, 404, offline banner, camera denied
+                         # (first time: npx playwright install chromium — or PW_CHANNEL=chrome to use the installed Chrome)
 ```
+
+CI (`.github/workflows/web.yml`) runs typecheck + lint + build + the smoke test, and validates the compose files, on every change
+to the web app, the gateway or the compose files. The Docker build uses `npm ci` (a lockfile that does not match `package.json` fails it).
