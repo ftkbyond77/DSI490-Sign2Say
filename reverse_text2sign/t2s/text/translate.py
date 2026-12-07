@@ -227,6 +227,7 @@ def translate_thai(text, mapper=None, topicalize=True, spell_max=10, source=None
         parts = [thai]
     else:
         parts = clauses_of(thai)
+    one_part = len(parts) == 1                              # (`parts` is reused inside the loop)
     for cl in parts:
         key = phrase_key(cl)
         if phrasebook and key in mapper.phrases:
@@ -287,6 +288,10 @@ def translate_thai(text, mapper=None, topicalize=True, spell_max=10, source=None
         for i, w in enumerate(words):
             if isinstance(w, Fixed) and ctoks[i].kind != "ynq":
                 ctoks[i].kind = "fixed"; ctoks[i].notes.append("fixed expression")
+        # the whole input is ONE word (คลังคำ, a dictionary lookup): the user asks for that word's sign, so the sentence rules that
+        # leave it unsigned (และ, กำลัง, น้า, ยัง, เป็น) do not apply
+        if one_part and len(ctoks) == 1 and ctoks[0].kind in ("drop", "prep", "copula") and mapper.exact(ctoks[0].text):
+            ctoks[0].kind = "word"; ctoks[0].notes.append("single word on its own: signed")
         # homographs: which meaning does this clause use (senses.py) — before the grammar, a noun reading changes the role
         sense_of = {}
         plain = [t.text for t in ctoks]
